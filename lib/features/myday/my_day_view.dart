@@ -1,0 +1,656 @@
+import 'package:flutter/material.dart';
+
+import '../../app/app_state.dart';
+import '../../data/api_client.dart';
+import '../../data/datetime.dart';
+import '../../data/models.dart';
+import '../../design/app_theme.dart';
+import '../../design/tokens.dart';
+import '../connect/connect_page.dart';
+import '../tasks/quick_add.dart';
+import '../tasks/task_detail.dart';
+import '../tasks/task_row.dart';
+import '../../app/home_shell.dart';
+import '../../app/toast.dart';
+
+/// 我的一天。
+///
+/// 首页要回答的问题只有一个：今天该做什么。所以这一页没有欢迎语、
+/// 没有统计卡片、没有「最近活动」。三段结构：
+///   日期 → 逾期（如果有）→ 今天的任务。
+///
+/// 逾期单独成组并置顶：混在今日任务里，用户会误以为那是今天要做的事，
+/// 而实际上它已经迟了。两组之间的间距是这一页唯一被刻意加大的空隙。
+class MyDayView extends StatefulWidget {
+  const MyDayView({
+    super.key,
+    required this.state,
+    required this.toast,
+    this.onOpenSettings,
+  });
+
+  final AppState state;
+  final ToastCenter toast;
+
+  /// 手机端没有侧栏，设置入口由外壳注入，避免这一页直接依赖路由。
+  final VoidCallback? onOpenSettings;
+
+  @override
+  State<MyDayView> createState() => _MyDayViewState();
+}
+
+class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixin {
+  MyDay? _day;
+  bool _loading = true;
+  String? _error;
+  String? _pendingId;
+  bool _carryOverDismissed = false;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final day = await widget.state.api.myDay();
+      if (!mounted) return;
+      setState(() {
+        _day = day;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _toggle(MyDayItem item) async {
+    if (_pendingId != null) return;
+    setState(() => _pendingId = item.task.id);
+    try {
+      final next = item.task.status == TaskStatus.completed
+          ? await widget.state.api.reopen(item.task.id)
+          : await widget.state.api.complete(item.task.id);
+      if (!mounted) return;
+      // 就地替换，不整页刷新：列表闪一下会让人怀疑「是不是漏了一条」。
+      setState(() {
+        _day = _replaceTask(_day!, next);
+        _pendingId = null;
+      });
+      widget.state.bumpRevision();
+      if (next.status == TaskStatus.completed) {
+        widget.toast.show('完成');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _pendingId = null);
+      widget.toast.error(e.toString());
+      // 会话失效要走重新登录，而不是留一条「会话已失效」的提示就当没事。
+      if (e is ApiException && e.isUnauthorized) {
+        await widget.state.handleUnauthorized();
+      }
+    }
+  }
+
+  Future<void> _start(MyDayItem item) async {
+    if (_pendingId != null) return;
+    setState(() => _pendingId = item.task.id);
+    try {
+      final next = await widget.state.api.start(item.task.id);
+      if (!mounted) return;
+      setState(() {
+        _day = _replaceTask(_day!, next);
+        _pendingId = null;
+      });
+      widget.state.bumpRevision();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _pendingId = null);
+      widget.toast.error(e.toString());
+    }
+  }
+
+  /// 「今天不做」。只压制当天的自动展示，第二天仍在区间内会重新出现。
+  Future<void> _dismiss(MyDayItem item) async {
+    try {
+      final day = await widget.state.api.myDayDismiss(item.task.id);
+      if (!mounted) return;
+      setState(() => _day = day);
+      widget.toast.show('今天不再显示');
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _carryAll() async {
+    final day = _day;
+    if (day == null || day.carriedOver.isEmpty) return;
+    try {
+      final next = await widget.state.api.carryOver(
+        from: addDaysIso(todayIso(), -1),
+        to: todayIso(),
+        taskIds: day.carriedOver.map((e) => e.task.id).toList(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _day = next;
+        _carryOverDismissed = true;
+      });
+      widget.toast.show('已搬到今天');
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error(e.toString());
+    }
+  }
+
+  static MyDay _replaceTask(MyDay day, Task next) {
+    return MyDay(
+      date: day.date,
+      items: day.items.map((e) => e.task.id == next.id ? MyDayItem(task: next, sources: e.sources, picked: e.picked) : e).toList(),
+      scheduledCount: day.scheduledCount,
+      overdueCount: day.overdueCount,
+      overdueTotal: day.overdueTotal,
+      hasMoreOverdue: day.hasMoreOverdue,
+      carriedOver: day.carriedOver,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final t = AppTheme.of(context);
+    final c = t.colors;
+    final width = MediaQuery.sizeOf(context).width;
+    final pad = _pagePadding(width);
+
+    return RefreshIndicator(
+      onRefresh: _load,
+      color: c.ink,
+      backgroundColor: c.surface,
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.only(
+              left: pad,
+              right: pad,
+              top: width >= 900 ? Space.x10 : Space.x7,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: _Header(
+                day: _day,
+                loading: _loading,
+                onNew: () => _showQuickAdd(context),
+                onOpenSettings: widget.onOpenSettings ?? () {},
+              ),
+            ),
+          ),
+          if (_error != null)
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: pad, vertical: Space.x6),
+              sliver: SliverToBoxAdapter(child: _ErrorBlock(message: _error!, onRetry: _load)),
+            )
+          else if (_loading)
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: pad, vertical: Space.x9),
+              sliver: SliverToBoxAdapter(child: Text('载入中', style: Type.label(c))),
+            )
+          else if ((_day?.items.isEmpty ?? true) && !_hasCarryOver)
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: pad, vertical: Space.x9),
+              sliver: SliverToBoxAdapter(child: _EmptyState(onNew: () => _showQuickAdd(context))),
+            )
+          else ...[
+            if (_hasCarryOver)
+              SliverPadding(
+                padding: EdgeInsets.only(left: pad, right: pad, top: Space.x5),
+                sliver: SliverToBoxAdapter(
+                  child: _CarryOverBanner(
+                    count: _day!.carriedOver.length,
+                    onCarry: _carryAll,
+                    onIgnore: () => setState(() => _carryOverDismissed = true),
+                  ),
+                ),
+              ),
+            if (_day!.overdue.isNotEmpty)
+              _group(
+                pad: pad,
+                title: '逾期',
+                count: _day!.overdue.length,
+                items: _day!.overdue,
+                first: true,
+              ),
+            if (_day!.scheduled.isNotEmpty)
+              _group(
+                pad: pad,
+                title: '今天',
+                count: _day!.scheduled.length,
+                items: _day!.scheduled,
+                first: _day!.overdue.isEmpty,
+              ),
+            if (_day!.hasMoreOverdue)
+              SliverPadding(
+                padding: EdgeInsets.only(left: pad, right: pad, top: Space.x4),
+                sliver: SliverToBoxAdapter(
+                  child: Text(
+                    '还有 ${_day!.overdueTotal - _day!.overdueCount} 条逾期未显示',
+                    style: Type.small(c),
+                  ),
+                ),
+              ),
+            // 底部留白要盖住悬浮按钮或底部导航，否则最后一条任务被压住够不到。
+            SliverToBoxAdapter(child: SizedBox(height: kBottomInset(context))),
+          ],
+        ],
+      ),
+    );
+  }
+
+  bool get _hasCarryOver =>
+      !_carryOverDismissed && (_day?.carriedOver.isNotEmpty ?? false);
+
+  Widget _group({
+    required double pad,
+    required String title,
+    required int count,
+    required List<MyDayItem> items,
+    required bool first,
+  }) {
+    final c = AppTheme.of(context).colors;
+    return SliverPadding(
+      padding: EdgeInsets.only(
+        left: pad,
+        right: pad,
+        top: first ? Space.x7 : Space.x8,
+      ),
+      sliver: SliverList(
+        delegate: SliverChildListDelegate([
+          // 组头：一条细线与一个小写标签。用线而不是色块分隔，
+          // 是为了让列表看起来是「同一份文件的几节」而不是几张卡片。
+          Container(
+            padding: const EdgeInsets.only(bottom: Space.x2),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: c.ink4, width: 1)),
+            ),
+            child: Row(
+              children: [
+                Text(title, style: Type.label(c)),
+                const Spacer(),
+                Text('$count', style: Type.tiny(c).copyWith(color: c.ink3)),
+              ],
+            ),
+          ),
+          ...items.map(
+            (item) => TaskRow(
+              key: ValueKey(item.task.id),
+              task: item.task,
+              busy: _pendingId == item.task.id,
+              onOpen: () => _openDetail(context, item.task.id),
+              onToggle: () => _toggle(item),
+              onStart: () => _start(item),
+              showDismiss: true,
+              onDismiss: () => _dismiss(item),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  double _pagePadding(double width) {
+    if (width >= 1200) return Space.x9;
+    if (width >= 700) return Space.x6;
+    return Space.x4;
+  }
+
+  void _showQuickAdd(BuildContext context) {
+    QuickAddSheet.show(context, widget.state, widget.toast);
+  }
+
+  void _openDetail(BuildContext context, String taskId) {
+    TaskDetailSheet.show(context, widget.state, widget.toast, taskId);
+  }
+}
+
+/// 顶部：日期 + 大标题 + 进度。
+///
+/// 用一个很大的衬线标题给出「今天」这个锚点，右侧是已完成比例。
+/// 进度用一根 1px 的线表示，不用圆环也不用百分比大字——
+/// 「今天过得怎么样」不需要精确到个位数。
+class _Header extends StatelessWidget {
+  const _Header({
+    required this.day,
+    required this.loading,
+    required this.onNew,
+    required this.onOpenSettings,
+  });
+
+  final MyDay? day;
+  final bool loading;
+  final VoidCallback onNew;
+  final VoidCallback onOpenSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.of(context);
+    final c = t.colors;
+    final wide = MediaQuery.sizeOf(context).width >= 700;
+    final today = todayIso();
+
+    final total = day?.items.length ?? 0;
+    final done = day?.items.where((e) => e.task.status == TaskStatus.completed).length ?? 0;
+    final progress = total == 0 ? 0.0 : done / total;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              '${weekdayFull(today)} · ${shortDate(today)}',
+              style: Type.label(c),
+            ),
+            const Spacer(),
+            // 设置入口。手机底部导航只放四个主入口，设置放这里，
+            // 与日期同一行、靠右，不占额外高度。
+            if (!wide)
+              _HeaderIcon(
+                icon: Icons.settings_outlined,
+                tooltip: '设置',
+                onTap: onOpenSettings,
+              ),
+          ],
+        ),
+        const SizedBox(height: Space.x3),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: Text(
+                '今天',
+                style: (wide ? Type.displayLarge(c) : Type.displayMedium(c)),
+              ),
+            ),
+            if (!loading && total > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: Space.x2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text('$done', style: Type.numeral(c)),
+                    Text(
+                      ' / $total 已完成',
+                      style: Type.tiny(c).copyWith(color: c.ink3),
+                    ),
+                  ],
+                ),
+              ),
+            if (!wide)
+              Padding(
+                padding: const EdgeInsets.only(left: Space.x3, bottom: Space.x1),
+                child: _NewButton(onTap: onNew, compact: true),
+              ),
+          ],
+        ),
+        if (wide) ...[
+          const SizedBox(height: Space.x4),
+          Row(
+            children: [
+              _NewButton(onTap: onNew),
+            ],
+          ),
+        ],
+        if (!loading && total > 0) ...[
+          const SizedBox(height: Space.x5),
+          // 1px 进度线。完成时用 spring 曲线扫过去，这是这一页唯一
+          // 允许「有点愉悦」的动效——它对应的是「我做完了一件事」。
+          ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.full),
+            child: Stack(
+              children: [
+                Container(height: 1, color: c.line),
+                AnimatedFractionallySizedBox(
+                  duration: Motion.expand,
+                  curve: Motion.spring,
+                  widthFactor: progress,
+                  alignment: Alignment.centerLeft,
+                  child: Container(height: 1, color: c.accent),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _NewButton extends StatefulWidget {
+  const _NewButton({required this.onTap, this.compact = false});
+
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  State<_NewButton> createState() => _NewButtonState();
+}
+
+class _NewButtonState extends State<_NewButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: Motion.hover,
+          curve: Motion.settle,
+          height: 36,
+          padding: EdgeInsets.symmetric(horizontal: widget.compact ? Space.x2 : Space.x4),
+          decoration: BoxDecoration(
+            border: Border.all(color: _hover ? c.ink : c.line),
+            borderRadius: BorderRadius.circular(Radii.sm),
+            color: _hover ? c.paperSunk : Colors.transparent,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.add_rounded, size: 16, color: _hover ? c.ink : c.ink2),
+              if (!widget.compact) ...[
+                const SizedBox(width: Space.x2),
+                Text(
+                  '新建任务',
+                  style: Type.small(c).copyWith(color: _hover ? c.ink : c.ink2),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CarryOverBanner extends StatelessWidget {
+  const _CarryOverBanner({
+    required this.count,
+    required this.onCarry,
+    required this.onIgnore,
+  });
+
+  final int count;
+  final VoidCallback onCarry;
+  final VoidCallback onIgnore;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(Space.x4, Space.x3, Space.x3, Space.x3),
+      decoration: BoxDecoration(
+        color: c.accentSoft,
+        // 只有左边一道 2px 强调色。整块填色会让它看起来像错误提示。
+        border: Border(left: BorderSide(color: c.accent, width: 2)),
+        borderRadius: const BorderRadius.only(
+          topRight: Radius.circular(Radii.sm),
+          bottomRight: Radius.circular(Radii.sm),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '昨天有 $count 条没做完',
+                  style: Type.small(c).copyWith(color: c.accentInk, fontWeight: FontWeight.w500),
+                ),
+                const SizedBox(height: 2),
+                Text('不搬的会留在原项目，不会丢。', style: Type.tiny(c)),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: onIgnore,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(56, 36),
+              foregroundColor: c.ink3,
+            ),
+            child: Text('忽略', style: Type.tiny(c).copyWith(color: c.ink3)),
+          ),
+          const SizedBox(width: Space.x1),
+          TextButton(
+            onPressed: onCarry,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(88, 36),
+              backgroundColor: c.ink,
+              foregroundColor: c.paper,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.sm)),
+            ),
+            child: Text('全部搬过来', style: Type.tiny(c).copyWith(color: c.paper)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.onNew});
+
+  final VoidCallback onNew;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(width: Space.x8, height: 1, color: c.ink4),
+        const SizedBox(height: Space.x5),
+        Text('今天没有安排', style: Type.displaySmall(c).copyWith(color: c.ink2)),
+        const SizedBox(height: Space.x3),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Text(
+            '在项目里挑几条加入今天，或者直接写一条新任务。',
+            style: Type.bodyDim(c),
+          ),
+        ),
+        const SizedBox(height: Space.x5),
+        PrimaryButton(label: '写一条', onTap: onNew),
+      ],
+    );
+  }
+}
+
+class _ErrorBlock extends StatelessWidget {
+  const _ErrorBlock({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(message, style: Type.body(c).copyWith(color: c.danger)),
+        const SizedBox(height: Space.x3),
+        TextButton(
+          onPressed: onRetry,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(72, 36),
+            padding: EdgeInsets.zero,
+            alignment: Alignment.centerLeft,
+            foregroundColor: c.ink2,
+          ),
+          child: Text('重试', style: Type.small(c)),
+        ),
+      ],
+    );
+  }
+}
+
+/// 页头上的小图标按钮。与任务行里的动作按钮同样大小，
+/// 保证「同一层级的点击目标尺寸一致」。
+class _HeaderIcon extends StatefulWidget {
+  const _HeaderIcon({required this.icon, required this.tooltip, required this.onTap});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_HeaderIcon> createState() => _HeaderIconState();
+}
+
+class _HeaderIconState extends State<_HeaderIcon> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(Radii.sm),
+              color: _hover ? c.paperSunk : Colors.transparent,
+            ),
+            child: Icon(widget.icon, size: 17, color: _hover ? c.ink : c.ink3),
+          ),
+        ),
+      ),
+    );
+  }
+}

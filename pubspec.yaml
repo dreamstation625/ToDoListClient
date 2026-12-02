@@ -1,0 +1,53 @@
+name: todolistclient
+description: "ToDoListCloud 客户端"
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.9.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # 网络：用官方 http 而不是 dio。这里只需要「发请求、读响应头、拿字节」，
+  # dio 的拦截器体系在这个规模下是额外的心智负担，而 Cookie 与 CSRF
+  # 要自己精确控制，恰恰不适合藏在拦截器里。
+  http: ^1.2.2
+
+  # 安全存储：会话 Cookie 与 CSRF 令牌不能明文落盘。
+  flutter_secure_storage: ^9.2.2
+
+  # 本地缓存与界面偏好。断网时要能读已同步内容。
+  shared_preferences: ^2.3.3
+
+  # 日期与数字本地化（月名、星期、数字分组）。
+  intl: ^0.20.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  # 必须为 true：本应用的图标全部来自 Icons.*，那是 MaterialIcons 字体。
+  # 关掉它字体就不会被打包，表现为满屏豆腐块或者直接运行时崩溃。
+  uses-material-design: true
+
+  fonts:
+    # Source Serif 4，SIL OFL 1.1，可随应用分发。
+    # 只带三个字重：显示字要的是字面清晰，不是字重齐全；
+    # 少带两个能省约 500KB，也少一份要核对的授权文件。
+    - family: SourceSerif
+      fonts:
+        - asset: assets/fonts/SourceSerif4-Light.otf
+          weight: 300
+        - asset: assets/fonts/SourceSerif4-Regular.otf
+          weight: 400
+        - asset: assets/fonts/SourceSerif4-Semibold.otf
+          weight: 600
+
+  assets:
+    - assets/fonts/SourceSerif4-LICENSE.md

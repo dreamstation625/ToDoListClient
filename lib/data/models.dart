@@ -1,0 +1,759 @@
+/// 领域模型，与 `/api/v1` 的 JSON 一一对应。
+///
+/// 手写而不是从 OpenAPI 生成：生成器会把 `type: [object, 'null']`
+/// 这类可空表达生成成难读的联合类型，而这里需要的是「这个字段为空
+/// 意味着什么」的显式判断。凡是容易读错的字段都在注释里写清楚。
+library;
+
+/// 任务状态。四个值是互斥的，不是标志位。
+enum TaskStatus {
+  notStarted('not_started'),
+  inProgress('in_progress'),
+  completed('completed'),
+  canceled('canceled');
+
+  const TaskStatus(this.wire);
+
+  /// 与后端一致的字符串值。
+  final String wire;
+
+  static TaskStatus parse(String? v) => switch (v) {
+        'in_progress' => TaskStatus.inProgress,
+        'completed' => TaskStatus.completed,
+        'canceled' => TaskStatus.canceled,
+        _ => TaskStatus.notStarted,
+      };
+
+  String get label => switch (this) {
+        TaskStatus.notStarted => '待开始',
+        TaskStatus.inProgress => '进行中',
+        TaskStatus.completed => '已完成',
+        TaskStatus.canceled => '已取消',
+      };
+
+  /// 未完成。取消不算未完成——它在统计里是独立的一类。
+  bool get isOpen => this == TaskStatus.notStarted || this == TaskStatus.inProgress;
+
+  bool get isClosed => !isOpen;
+}
+
+/// 计划时间点的精度。
+enum PlanKind {
+  date('date'),
+  dateTime('date_time');
+
+  const PlanKind(this.wire);
+  final String wire;
+
+  static PlanKind parse(String? v) =>
+      v == 'date_time' ? PlanKind.dateTime : PlanKind.date;
+}
+
+/// 计划时间点。
+///
+/// 两种精度共用一个结构：`kind == date` 时读 [date]，否则读 [at]。
+/// 混用是允许的——「27 日开始、29 日 14:30 截止」很常见，
+/// 不要试图把两端统一成同一种精度。
+class PlanValue {
+  const PlanValue({
+    required this.kind,
+    this.date,
+    this.at,
+    required this.timeZone,
+  });
+
+  const PlanValue.date(String this.date, {required this.timeZone})
+      : kind = PlanKind.date,
+        at = null;
+
+  const PlanValue.instant(String this.at, {required this.timeZone})
+      : kind = PlanKind.dateTime,
+        date = null;
+
+  final PlanKind kind;
+
+  /// 本地日历日 `YYYY-MM-DD`，仅 [PlanKind.date]。
+  final String? date;
+
+  /// UTC 绝对时刻，仅 [PlanKind.dateTime]。
+  final String? at;
+
+  /// 解释这个值所用的时区。
+  final String timeZone;
+
+  bool get isDate => kind == PlanKind.date;
+
+  /// 用于比较的规范化键。两端精度不同也算不同——但比较同一侧的两个值时
+  /// 必须用它，不能直接比 `==`，因为 `PlanValue` 没有覆写相等。
+  String get key => kind == PlanKind.date ? 'd:$date' : 't:$at';
+
+  Map<String, dynamic> toJson() => {
+        'kind': kind.wire,
+        if (kind == PlanKind.date) 'date': date,
+        if (kind == PlanKind.dateTime) 'at': at,
+        'timeZone': timeZone,
+      };
+
+  static PlanValue? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final m = raw.cast<String, dynamic>();
+    final kind = PlanKind.parse(m['kind'] as String?);
+    final tz = (m['timeZone'] as String?) ?? 'Asia/Shanghai';
+    if (kind == PlanKind.date) {
+      final d = m['date'] as String?;
+      if (d == null || d.isEmpty) return null;
+      return PlanValue.date(d, timeZone: tz);
+    }
+    final at = m['at'] as String?;
+    if (at == null || at.isEmpty) return null;
+    return PlanValue.instant(at, timeZone: tz);
+  }
+}
+
+class Label {
+  const Label({
+    required this.id,
+    required this.name,
+    required this.color,
+    required this.version,
+  });
+
+  final String id;
+  final String name;
+
+  /// 形如 `#f00` 或 `#ff0000`。解析失败时由界面回落到墨色。
+  final String color;
+  final int version;
+
+  static Label fromJson(Map<String, dynamic> m) => Label(
+        id: m['id'] as String? ?? '',
+        name: m['name'] as String? ?? '',
+        color: m['color'] as String? ?? '',
+        version: (m['version'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class Task {
+  const Task({
+    required this.id,
+    required this.projectId,
+    required this.parentId,
+    required this.title,
+    required this.body,
+    required this.status,
+    required this.priority,
+    required this.plannedStart,
+    required this.plannedEnd,
+    required this.completedAt,
+    required this.completedDueAt,
+    required this.canceledAt,
+    required this.estimateMinutes,
+    required this.version,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.overdue,
+    required this.labels,
+    required this.childCount,
+    required this.doneChildCount,
+  });
+
+  final String id;
+  final String projectId;
+
+  /// 只允许一级子任务，所以这里要么是空，要么是某个顶层任务的 id。
+  final String? parentId;
+
+  final String title;
+
+  /// Markdown 源码。
+  final String body;
+
+  final TaskStatus status;
+
+  /// -2..2，0 表示未设置。
+  final int priority;
+
+  final PlanValue? plannedStart;
+  final PlanValue? plannedEnd;
+
+  final DateTime? completedAt;
+
+  /// 完成那一刻的截止快照。统计「是否按时」用它，而不是当前 [plannedEnd]——
+  /// 完成后改期不该改写历史判断。
+  final DateTime? completedDueAt;
+
+  final DateTime? canceledAt;
+  final int? estimateMinutes;
+  final int version;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  /// 由服务端按当前时间算出。客户端不要自己算——时区口径一错就整体偏一天。
+  final bool overdue;
+
+  final List<Label> labels;
+  final int childCount;
+  final int doneChildCount;
+
+  bool get isSubtask => parentId != null;
+  bool get hasChildren => childCount > 0;
+
+  /// 有子任务时用「2/3」表达进度；父任务自身状态与子任务各自维护。
+  double get childProgress => childCount == 0 ? 0 : doneChildCount / childCount;
+
+  static Task fromJson(Map<String, dynamic> m) => Task(
+        id: m['id'] as String? ?? '',
+        projectId: m['projectId'] as String? ?? '',
+        parentId: m['parentId'] as String?,
+        title: m['title'] as String? ?? '',
+        body: m['body'] as String? ?? '',
+        status: TaskStatus.parse(m['status'] as String?),
+        priority: (m['priority'] as num?)?.toInt() ?? 0,
+        plannedStart: PlanValue.fromJson(m['plannedStart']),
+        plannedEnd: PlanValue.fromJson(m['plannedEnd']),
+        completedAt: _dt(m['completedAt']),
+        completedDueAt: _dt(m['completedDueAt']),
+        canceledAt: _dt(m['canceledAt']),
+        estimateMinutes: (m['estimateMinutes'] as num?)?.toInt(),
+        version: (m['version'] as num?)?.toInt() ?? 0,
+        createdAt: _dt(m['createdAt']) ?? DateTime.now(),
+        updatedAt: _dt(m['updatedAt']) ?? DateTime.now(),
+        overdue: m['overdue'] == true,
+        labels: (m['labels'] as List?)
+                ?.whereType<Map>()
+                .map((e) => Label.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+        childCount: (m['childCount'] as num?)?.toInt() ?? 0,
+        doneChildCount: (m['doneChildCount'] as num?)?.toInt() ?? 0,
+      );
+
+  /// 就地更新，用于状态转换后就地替换列表项而不重排。
+  Task copyWith({
+    TaskStatus? status,
+    PlanValue? plannedStart,
+    PlanValue? plannedEnd,
+    String? title,
+    String? body,
+    int? priority,
+    int? estimateMinutes,
+    int? version,
+    bool? overdue,
+    DateTime? completedAt,
+    DateTime? canceledAt,
+    int? doneChildCount,
+  }) =>
+      Task(
+        id: id,
+        projectId: projectId,
+        parentId: parentId,
+        title: title ?? this.title,
+        body: body ?? this.body,
+        status: status ?? this.status,
+        priority: priority ?? this.priority,
+        plannedStart: plannedStart ?? this.plannedStart,
+        plannedEnd: plannedEnd ?? this.plannedEnd,
+        completedAt: completedAt ?? this.completedAt,
+        completedDueAt: completedDueAt,
+        canceledAt: canceledAt ?? this.canceledAt,
+        estimateMinutes: estimateMinutes ?? this.estimateMinutes,
+        version: version ?? this.version,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        overdue: overdue ?? this.overdue,
+        labels: labels,
+        childCount: childCount,
+        doneChildCount: doneChildCount ?? this.doneChildCount,
+      );
+}
+
+/// 「我的一天」里一条命中的规则。
+enum MyDaySource {
+  scheduled('scheduled', '今日计划'),
+  overdue('overdue', '逾期'),
+  event('event', '日程'),
+  picked('picked', '手动加入');
+
+  const MyDaySource(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static MyDaySource? parse(String? v) {
+    for (final s in values) {
+      if (s.wire == v) return s;
+    }
+    return null;
+  }
+}
+
+class MyDayItem {
+  const MyDayItem({required this.task, required this.sources, required this.picked});
+
+  final Task task;
+
+  /// 可能同时命中多条规则。界面要说清「为什么它在这里」。
+  final List<MyDaySource> sources;
+  final bool picked;
+
+  static MyDayItem fromJson(Map<String, dynamic> m) => MyDayItem(
+        task: Task.fromJson(m),
+        sources: (m['sources'] as List?)
+                ?.map((e) => MyDaySource.parse('$e'))
+                .whereType<MyDaySource>()
+                .toList() ??
+            const [],
+        picked: m['picked'] == true,
+      );
+}
+
+class MyDay {
+  const MyDay({
+    required this.date,
+    required this.items,
+    required this.scheduledCount,
+    required this.overdueCount,
+    required this.overdueTotal,
+    required this.hasMoreOverdue,
+    required this.carriedOver,
+  });
+
+  final String date;
+  final List<MyDayItem> items;
+  final int scheduledCount;
+  final int overdueCount;
+
+  /// 逾期总数。可能大于 [overdueCount]——首页只展示到偏好上限。
+  final int overdueTotal;
+  final bool hasMoreOverdue;
+
+  /// 昨天手动加入且仍未完成的，用于首次打开首页时提示一次。
+  final List<MyDayItem> carriedOver;
+
+  List<MyDayItem> get overdue =>
+      items.where((i) => i.sources.contains(MyDaySource.overdue)).toList();
+
+  List<MyDayItem> get scheduled =>
+      items.where((i) => !i.sources.contains(MyDaySource.overdue)).toList();
+
+  static MyDay fromJson(Map<String, dynamic> m) => MyDay(
+        date: m['date'] as String? ?? '',
+        items: (m['items'] as List?)
+                ?.whereType<Map>()
+                .map((e) => MyDayItem.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+        scheduledCount: (m['scheduledCount'] as num?)?.toInt() ?? 0,
+        overdueCount: (m['overdueCount'] as num?)?.toInt() ?? 0,
+        overdueTotal: (m['overdueTotal'] as num?)?.toInt() ?? 0,
+        hasMoreOverdue: m['hasMoreOverdue'] == true,
+        carriedOver: (m['carriedOver'] as List?)
+                ?.whereType<Map>()
+                .map((e) => MyDayItem.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+      );
+}
+
+class Project {
+  const Project({
+    required this.id,
+    required this.parentId,
+    required this.name,
+    required this.isInbox,
+    required this.sortOrder,
+    required this.version,
+    required this.children,
+  });
+
+  final String id;
+  final String? parentId;
+  final String name;
+
+  /// 收件箱是系统内置项目，不可改名不可删除。
+  final bool isInbox;
+  final int sortOrder;
+  final int version;
+  final List<Project> children;
+
+  bool get hasChildren => children.isNotEmpty;
+
+  static Project fromJson(Map<String, dynamic> m) => Project(
+        id: m['id'] as String? ?? '',
+        parentId: m['parentId'] as String?,
+        name: m['name'] as String? ?? '',
+        isInbox: m['isInbox'] == true,
+        sortOrder: (m['sortOrder'] as num?)?.toInt() ?? 0,
+        version: (m['version'] as num?)?.toInt() ?? 0,
+        children: (m['children'] as List?)
+                ?.whereType<Map>()
+                .map((e) => Project.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+      );
+}
+
+class TaskListPage {
+  const TaskListPage({required this.items, required this.total, required this.nextCursor});
+
+  final List<Task> items;
+  final int total;
+
+  /// 空表示没有下一页。翻页时原样回传，不要自己拼游标。
+  final String? nextCursor;
+
+  static TaskListPage fromJson(Map<String, dynamic> m) => TaskListPage(
+        items: (m['items'] as List?)
+                ?.whereType<Map>()
+                .map((e) => Task.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+        total: (m['total'] as num?)?.toInt() ?? 0,
+        nextCursor: m['nextCursor'] as String?,
+      );
+}
+
+/// 日历上的一条内容：任务或日程。
+class CalendarEntry {
+  const CalendarEntry({
+    required this.type,
+    required this.id,
+    required this.title,
+    required this.status,
+    required this.allDay,
+    required this.startAt,
+    required this.endAt,
+    required this.startDateLocal,
+    required this.endDateLocal,
+    required this.virtual,
+    required this.overdue,
+  });
+
+  final String type;
+  final String? id;
+  final String title;
+  final TaskStatus? status;
+  final bool allDay;
+  final DateTime? startAt;
+  final DateTime? endAt;
+
+  /// 服务端按窗口时区算好的本地日期，直接用来决定落哪一格。
+  /// **不要**拿 [startAt] 自己换算——锚点是周三 00:00 东八区，
+  /// 它的 UTC 时刻是周二 16:00Z，漏一次时区就整体偏一天。
+  final String startDateLocal;
+  final String endDateLocal;
+
+  final bool virtual;
+
+  /// 逾期标记。服务端在日历条目上带出，用于区分「今天到期」与「已经迟了」。
+  final bool overdue;
+
+  bool get isEvent => type == 'event';
+
+  static CalendarEntry fromJson(Map<String, dynamic> m) => CalendarEntry(
+        type: m['type'] as String? ?? 'task',
+        id: (m['id'] as String?)?.isEmpty == true ? null : m['id'] as String?,
+        title: m['title'] as String? ?? '',
+        status: m['status'] == null ? null : TaskStatus.parse(m['status'] as String?),
+        allDay: m['allDay'] == true,
+        startAt: _dt(m['startAt']),
+        endAt: _dt(m['endAt']),
+        startDateLocal: m['startDateLocal'] as String? ?? '',
+        endDateLocal: m['endDateLocal'] as String? ?? '',
+        virtual: m['virtual'] == true,
+        overdue: m['overdue'] == true,
+      );
+}
+
+class CalendarWindow {
+  const CalendarWindow({
+    required this.from,
+    required this.to,
+    required this.items,
+    required this.today,
+    required this.truncated,
+  });
+
+  final String from;
+  final String to;
+  final List<CalendarEntry> items;
+
+  /// 窗口时区下的今天，用于高亮。
+  final String today;
+
+  /// 撞上查询上限时为真，[items] 只是一部分。界面必须说出来，
+  /// 否则「某几个月的格子空着」看起来像那段时间真没安排。
+  final bool truncated;
+
+  /// 按开始日期分桶。跨日条目只落在起始格。
+  Map<String, List<CalendarEntry>> groupByDate() {
+    final map = <String, List<CalendarEntry>>{};
+    for (final e in items) {
+      (map[e.startDateLocal] ??= []).add(e);
+    }
+    for (final list in map.values) {
+      list.sort((a, b) {
+        if (a.allDay != b.allDay) return a.allDay ? -1 : 1;
+        final at = a.startAt, bt = b.startAt;
+        if (at != null && bt != null) return at.compareTo(bt);
+        return a.title.compareTo(b.title);
+      });
+    }
+    return map;
+  }
+
+  static CalendarWindow fromJson(Map<String, dynamic> m) => CalendarWindow(
+        from: m['from'] as String? ?? '',
+        to: m['to'] as String? ?? '',
+        items: (m['items'] as List?)
+                ?.whereType<Map>()
+                .map((e) => CalendarEntry.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+        today: m['today'] as String? ?? '',
+        truncated: m['truncated'] == true,
+      );
+}
+
+class StatsSummary {
+  const StatsSummary({
+    required this.from,
+    required this.to,
+    required this.total,
+    required this.open,
+    required this.completed,
+    required this.canceled,
+    required this.overdue,
+    required this.withDue,
+    required this.onTime,
+    required this.late,
+    required this.workMinutes,
+    required this.estimateMinutes,
+  });
+
+  final String from;
+  final String to;
+  final int total;
+  final int open;
+  final int completed;
+  final int canceled;
+  final int overdue;
+
+  /// 有截止时间的任务数，是 [overdue] 的分母。
+  final int withDue;
+
+  /// 按时完成的条数。分母是「已完成且有截止快照」的，不是全部已完成。
+  final int onTime;
+  final int late;
+  final int workMinutes;
+  final int estimateMinutes;
+
+  /// 完成率的分母要减掉取消——主动放弃不该显示成效率下降。
+  double get completionRate {
+    final denom = total - canceled;
+    return denom <= 0 ? 0 : completed / denom;
+  }
+
+  /// 按时率。分母为零时返回 null，界面显示「无数据」而不是 0%。
+  double? get onTimeRate {
+    final denom = onTime + late;
+    return denom == 0 ? null : onTime / denom;
+  }
+
+  static StatsSummary fromJson(Map<String, dynamic> m) {
+    final range = (m['range'] as Map?)?.cast<String, dynamic>() ?? const {};
+    int n(String k) => (m[k] as num?)?.toInt() ?? 0;
+    return StatsSummary(
+      from: range['from'] as String? ?? '',
+      to: range['to'] as String? ?? '',
+      total: n('total'),
+      open: n('open'),
+      completed: n('completed'),
+      canceled: n('canceled'),
+      overdue: n('overdue'),
+      withDue: n('withDue'),
+      onTime: n('onTime'),
+      late: n('late'),
+      workMinutes: n('workMinutes'),
+      estimateMinutes: n('estimateMinutes'),
+    );
+  }
+}
+
+class StatsBucket {
+  const StatsBucket({required this.date, required this.created, required this.completed});
+
+  /// 桶的起始本地日期；按周聚合时是那周的周一。
+  final String date;
+  final int created;
+  final int completed;
+
+  static StatsBucket fromJson(Map<String, dynamic> m) => StatsBucket(
+        date: m['date'] as String? ?? '',
+        created: (m['created'] as num?)?.toInt() ?? 0,
+        completed: (m['completed'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class StatsTrend {
+  const StatsTrend({required this.unit, required this.buckets});
+
+  final String unit;
+
+  /// 铺满整个窗口，缺失的桶补 0 而不是省略——中间少一天会让折线
+  /// 把两端直接连起来，看起来像那天有数据。
+  final List<StatsBucket> buckets;
+
+  static StatsTrend fromJson(Map<String, dynamic> m) => StatsTrend(
+        unit: m['unit'] as String? ?? 'day',
+        buckets: (m['buckets'] as List?)
+                ?.whereType<Map>()
+                .map((e) => StatsBucket.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+      );
+}
+
+class ProjectBreakdown {
+  const ProjectBreakdown({
+    required this.projectId,
+    required this.projectName,
+    required this.total,
+    required this.completed,
+    required this.canceled,
+    required this.rate,
+  });
+
+  final String projectId;
+  final String projectName;
+  final int total;
+  final int completed;
+  final int canceled;
+  final double rate;
+
+  static ProjectBreakdown fromJson(Map<String, dynamic> m) => ProjectBreakdown(
+        projectId: m['projectId'] as String? ?? '',
+        projectName: m['projectName'] as String? ?? '',
+        total: (m['total'] as num?)?.toInt() ?? 0,
+        completed: (m['completed'] as num?)?.toInt() ?? 0,
+        canceled: (m['canceled'] as num?)?.toInt() ?? 0,
+        rate: (m['rate'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class StatsCompletion {
+  const StatsCompletion({
+    required this.overall,
+    required this.onTimeRate,
+    required this.projects,
+  });
+
+  final double overall;
+  final double onTimeRate;
+  final List<ProjectBreakdown> projects;
+
+  static StatsCompletion fromJson(Map<String, dynamic> m) => StatsCompletion(
+        overall: (m['overall'] as num?)?.toDouble() ?? 0,
+        onTimeRate: (m['onTimeRate'] as num?)?.toDouble() ?? 0,
+        projects: (m['projects'] as List?)
+                ?.whereType<Map>()
+                .map((e) => ProjectBreakdown.fromJson(e.cast<String, dynamic>()))
+                .toList() ??
+            const [],
+      );
+}
+
+class InstanceMeta {
+  const InstanceMeta({
+    required this.version,
+    required this.apiVersion,
+    required this.timeZone,
+    required this.officePreview,
+    required this.frontendPresent,
+  });
+
+  final String version;
+  final String apiVersion;
+  final String timeZone;
+
+  /// 实例能否把 Office 文档转成可预览格式。为 false 时只提供下载。
+  final bool officePreview;
+  final bool frontendPresent;
+
+  static InstanceMeta fromJson(Map<String, dynamic> m) => InstanceMeta(
+        version: m['version'] as String? ?? '',
+        apiVersion: m['apiVersion'] as String? ?? '',
+        timeZone: m['timeZone'] as String? ?? 'Asia/Shanghai',
+        officePreview: m['officePreview'] == true,
+        frontendPresent: m['frontendPresent'] == true,
+      );
+}
+
+class SetupState {
+  const SetupState({
+    required this.needsSetup,
+    required this.defaultUsername,
+    required this.defaultTimeZone,
+    required this.bootstrapConfigured,
+  });
+
+  final bool needsSetup;
+  final String defaultUsername;
+  final String defaultTimeZone;
+  final bool bootstrapConfigured;
+
+  static SetupState fromJson(Map<String, dynamic> m) => SetupState(
+        needsSetup: m['needsSetup'] == true,
+        defaultUsername: m['defaultUsername'] as String? ?? 'admin',
+        defaultTimeZone: m['defaultTimeZone'] as String? ?? 'Asia/Shanghai',
+        bootstrapConfigured: m['bootstrapConfigured'] == true,
+      );
+}
+
+class UserPreferences {
+  const UserPreferences({
+    required this.timeZone,
+    required this.theme,
+    required this.ganttWarn,
+    required this.overdueLimit,
+  });
+
+  final String timeZone;
+
+  /// light / dark / system。
+  final String theme;
+  final bool ganttWarn;
+  final int overdueLimit;
+
+  static const fallback = UserPreferences(
+    timeZone: 'Asia/Shanghai',
+    theme: 'system',
+    ganttWarn: true,
+    overdueLimit: 10,
+  );
+
+  static UserPreferences fromJson(Map<String, dynamic> m) => UserPreferences(
+        timeZone: m['timeZone'] as String? ?? 'Asia/Shanghai',
+        theme: m['theme'] as String? ?? 'system',
+        ganttWarn: m['ganttWarn'] != false,
+        overdueLimit: (m['overdueLimit'] as num?)?.toInt() ?? 10,
+      );
+}
+
+class Account {
+  const Account({required this.username, required this.preferences});
+
+  final String username;
+  final UserPreferences preferences;
+
+  static Account fromJson(Map<String, dynamic> m) => Account(
+        username: m['username'] as String? ?? '',
+        preferences: UserPreferences.fromJson(
+          (m['preferences'] as Map?)?.cast<String, dynamic>() ?? const {},
+        ),
+      );
+}
+
+DateTime? _dt(Object? v) {
+  if (v is! String || v.isEmpty) return null;
+  return DateTime.tryParse(v)?.toLocal();
+}

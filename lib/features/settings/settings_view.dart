@@ -1,0 +1,388 @@
+import 'package:flutter/material.dart';
+
+import '../../app/app_state.dart';
+import '../../app/home_shell.dart';
+import '../../app/toast.dart';
+import '../../design/app_theme.dart';
+import '../../design/tokens.dart';
+import '../connect/connect_page.dart';
+
+/// 设置。
+///
+/// 只有真正会被使用的项：外观、时区、首页逾期条数、实例信息、退出。
+/// 不做「通知开关」这类还没有实现能力的假开关——那比没有更糟。
+class SettingsView extends StatefulWidget {
+  const SettingsView({super.key, required this.state, required this.toast});
+
+  final AppState state;
+  final ToastCenter toast;
+
+  @override
+  State<SettingsView> createState() => _SettingsViewState();
+}
+
+class _SettingsViewState extends State<SettingsView> {
+  late final TextEditingController _tz;
+  bool _savingTz = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tz = TextEditingController(text: widget.state.timeZone);
+  }
+
+  @override
+  void dispose() {
+    _tz.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveTz() async {
+    final tz = _tz.text.trim();
+    if (tz.isEmpty || tz == widget.state.timeZone) return;
+    setState(() => _savingTz = true);
+    try {
+      await widget.state.setTimeZone(tz);
+      if (!mounted) return;
+      widget.toast.show('时区已更新');
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error(e.toString());
+    } finally {
+      if (mounted) setState(() => _savingTz = false);
+    }
+  }
+
+  Future<void> _confirmLogout() async {
+    final c = AppTheme.of(context).colors;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: c.surface,
+        title: Text('退出登录？', style: Type.title(c)),
+        content: Text('本机保存的会话会被清除，任务数据仍在实例里。', style: Type.small(c)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('取消', style: Type.small(c)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('退出', style: Type.small(c).copyWith(color: c.danger)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await widget.state.logout();
+  }
+
+  Future<void> _confirmForget() async {
+    final c = AppTheme.of(context).colors;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: c.surface,
+        title: Text('切换实例？', style: Type.title(c)),
+        content: Text(
+          '会退出当前实例并清空本机缓存。下次打开需要重新输入服务地址。',
+          style: Type.small(c),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('取消', style: Type.small(c)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('切换', style: Type.small(c).copyWith(color: c.danger)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await widget.state.forgetInstance();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    final width = MediaQuery.sizeOf(context).width;
+    final pad = width >= 1200 ? Space.x9 : (width >= 700 ? Space.x6 : Space.x4);
+    final meta = widget.state.meta;
+    final account = widget.state.account;
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(pad, Space.x8, pad, kBottomInset(context)),
+      children: [
+        Text('设置', style: Type.label(c)),
+        const SizedBox(height: Space.x2),
+        Text('外观与偏好', style: Type.displayMedium(c)),
+        const SizedBox(height: Space.x7),
+
+        // --- 主题 ---
+        _Block(
+          label: '主题',
+          hint: '同时保存在本机和服务端',
+          colors: c,
+          child: _SegmentedRow(
+            options: const [('浅色', ThemeMode.light), ('深色', ThemeMode.dark), ('跟随系统', ThemeMode.system)],
+            value: widget.state.themeMode,
+            onChanged: (v) => widget.state.setThemeMode(v),
+            colors: c,
+          ),
+        ),
+
+        // --- 时区 ---
+        _Block(
+          label: '时区',
+          hint: '所有日期与提醒按这个时区解释',
+          colors: c,
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _tz,
+                  style: Type.small(c).copyWith(fontFeatures: const []),
+                  onSubmitted: (_) => _saveTz(),
+                  decoration: InputDecoration(
+                    hintText: 'Asia/Shanghai',
+                    hintStyle: Type.small(c).copyWith(color: c.ink4),
+                    border: UnderlineInputBorder(borderSide: BorderSide(color: c.line)),
+                    enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: c.line)),
+                    focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: c.ink)),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: Space.x1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: Space.x3),
+              GhostButton(
+                label: _savingTz ? '保存中' : '保存',
+                enabled: !_savingTz && _tz.text.trim() != widget.state.timeZone,
+                onTap: _saveTz,
+              ),
+            ],
+          ),
+        ),
+
+        // --- 逾期条数 ---
+        _Block(
+          label: '首页逾期条数',
+          hint: '超出这个数量的从「查看全部」进入',
+          colors: c,
+          child: Row(
+            children: [
+              _SmallStep(
+                icon: Icons.remove_rounded,
+                onTap: () => widget.state.setOverdueLimit(
+                  ((account?.preferences.overdueLimit ?? 10) - 5).clamp(0, 200),
+                ),
+              ),
+              SizedBox(
+                width: 56,
+                child: Text(
+                  '${account?.preferences.overdueLimit ?? 10}',
+                  textAlign: TextAlign.center,
+                  style: Type.numeral(c).copyWith(fontSize: 22),
+                ),
+              ),
+              _SmallStep(
+                icon: Icons.add_rounded,
+                onTap: () => widget.state.setOverdueLimit(
+                  ((account?.preferences.overdueLimit ?? 10) + 5).clamp(0, 200),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // --- 实例信息 ---
+        Container(
+          margin: const EdgeInsets.only(top: Space.x5),
+          padding: const EdgeInsets.only(top: Space.x4),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: c.ink4)),
+          ),
+          child: Column(
+            children: [
+              _InfoRow(label: '服务地址', value: widget.state.baseUrl?.value ?? '', colors: c),
+              _InfoRow(label: '实例版本', value: meta?.version ?? '—', colors: c),
+              _InfoRow(label: 'API 版本', value: meta?.apiVersion ?? '—', colors: c),
+              _InfoRow(label: '账号', value: account?.username ?? '', colors: c),
+              _InfoRow(
+                label: 'Office 预览',
+                value: meta?.officePreview == true ? '可用' : '不支持，仅下载',
+                colors: c,
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: Space.x7),
+        Wrap(
+          spacing: Space.x2,
+          runSpacing: Space.x2,
+          children: [
+            GhostButton(label: '退出登录', onTap: _confirmLogout),
+            GhostButton(label: '切换实例', danger: true, onTap: _confirmForget),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _Block extends StatelessWidget {
+  const _Block({
+    required this.label,
+    required this.child,
+    required this.colors,
+    this.hint,
+  });
+
+  final String label;
+  final String? hint;
+  final Widget child;
+  final AppColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.x5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(label, style: Type.label(c)),
+              if (hint != null) ...[
+                const SizedBox(width: Space.x3),
+                Flexible(child: Text(hint!, style: Type.tiny(c).copyWith(color: c.ink4))),
+              ],
+            ],
+          ),
+          const SizedBox(height: Space.x2),
+          child,
+          const SizedBox(height: Space.x2),
+          Container(height: 1, color: c.lineSoft),
+        ],
+      ),
+    );
+  }
+}
+
+class _SegmentedRow<T> extends StatelessWidget {
+  const _SegmentedRow({
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    required this.colors,
+  });
+
+  final List<(String, T)> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final AppColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: c.line),
+        borderRadius: BorderRadius.circular(Radii.sm),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final o in options)
+            GestureDetector(
+              onTap: () => onChanged(o.$2),
+              child: AnimatedContainer(
+                duration: Motion.hover,
+                curve: Motion.settle,
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: Space.x4),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: value == o.$2 ? c.ink : Colors.transparent,
+                  borderRadius: BorderRadius.circular(Radii.sm - 1),
+                ),
+                child: Text(
+                  o.$1,
+                  style: Type.tiny(c).copyWith(color: value == o.$2 ? c.paper : c.ink3),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SmallStep extends StatefulWidget {
+  const _SmallStep({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  State<_SmallStep> createState() => _SmallStepState();
+}
+
+class _SmallStepState extends State<_SmallStep> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(Radii.sm),
+            border: Border.all(color: c.line),
+            color: _hover ? c.paperSunk : Colors.transparent,
+          ),
+          child: Icon(widget.icon, size: 16, color: _hover ? c.ink : c.ink3),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value, required this.colors});
+
+  final String label;
+  final String value;
+  final AppColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.x2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: 96, child: Text(label, style: Type.tiny(c))),
+          Expanded(
+            child: Text(
+              value,
+              style: Type.tiny(c).copyWith(color: c.ink2),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

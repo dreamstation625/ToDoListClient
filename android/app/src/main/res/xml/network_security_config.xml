@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  明文流量配置。
+
+  自建实例最常见的情况是局域网内的 http://192.168.x.x:8081，没有证书。
+  Android 9 起默认禁止明文，不放开会表现为「一直转圈后报连不上」，
+  而且系统日志之外看不到原因。
+
+  这里选择全局放开而不是限定域名：实例地址由用户在运行时输入，
+  编译期无法枚举。代价是在同网络下可被嗅探——连接页已明确提示
+  「使用 HTTP 时密码以明文传输」，把选择权交给用户。
+
+  仍保留证书校验：https 地址走系统信任链，不做自签名豁免。
+  自签证书需要用户自行安装 CA，这是更安全的默认。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

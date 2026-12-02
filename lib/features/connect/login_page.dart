@@ -217,14 +217,17 @@ class _LoginPageState extends State<LoginPage> {
               vertical: Space.x8,
             ),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 880),
+              // 两栏的上限收到 760：这一屏只有一标题 + 一表单，
+              // 再宽会让中间的空白比内容还显眼。右栏改成 2:3 的弹性宽度，
+              // 不再固定 380，窄窗口下不会被挤扁。
+              constraints: const BoxConstraints(maxWidth: 760),
               child: wide
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Expanded(child: intro),
-                        const SizedBox(width: Space.x9),
-                        SizedBox(width: 380, child: form),
+                        Expanded(flex: 5, child: intro),
+                        const SizedBox(width: Space.x7),
+                        Expanded(flex: 4, child: form),
                       ],
                     )
                   : Column(

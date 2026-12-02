@@ -144,3 +144,92 @@ adb shell "cat /sdcard/ui.xml"
 本机模拟器的左侧 `systemGestures` 区占 x 0–78，落在这个区间里的点击会被系统吞掉，
 勾选框的视觉中心刚好在里面——这是最容易被误判成「代码没生效」的一种情况。
 
+## Windows 桌面
+
+### 产物是 exe，但不能只拷 exe
+
+```
+build/windows/x64/runner/Release/
+  todolistclient.exe                    91 KB   ← 启动器
+  flutter_windows.dll                   21 MB   ← Flutter 引擎
+  flutter_secure_storage_windows_plugin.dll
+  data/                                        ← Dart 代码与资源
+    app.so                                     ← 你的全部业务代码在这里
+    flutter_assets/
+    icudtl.dat
+```
+
+`todolistclient.exe` 只是 C++ 启动器，**业务代码在 `data/app.so`**。
+所以：
+
+- 改 Dart 代码后只需替换 `data/`，exe 不用重编（`flutter build windows` 会自己判断）；
+- 分发必须整个 `Release` 目录一起打包，单独给 exe 一定跑不起来；
+- 整个目录约 30 MB，压缩后约 12 MB。
+
+### 本机构建要求
+
+| 项 | 说明 |
+| --- | --- |
+| Visual Studio | 需装「使用 C++ 的桌面开发」工作负载。VS 2022（v17）与 VS 2026（v18）都行——Flutter 3.50 已识别 v18 |
+| CMake | Flutter 优先用 VS 自带的 CMake（`CommonExtensions/Microsoft/CMake`）。若该组件没装，需单独安装 CMake 并让它进 PATH |
+| 开发者模式 | **必须开启**。带插件的构建要创建 `flutter/ephemeral/.plugin_symlinks/` 软链接 |
+
+### C++ 源文件必须存成 UTF-8 with BOM
+
+`windows/runner/main.cpp` 含中文注释。中文 Windows 上 MSVC 默认按 936 代码页
+读源文件，UTF-8 无 BOM 会被判为非法字符并触发 `C4819`，而本项目的 Windows
+构建把警告当错误（`C2220`），于是编译直接失败：
+
+```
+main.cpp(1,1): error C2220: 以下警告被视为错误
+main.cpp(1,1): warning C4819: 该文件包含不能在当前代码页(936)中表示的字符
+```
+
+两个解法：加 BOM，或在项目里设 `/utf-8`。这里选了加 BOM——只影响一个文件，
+不动全局编译选项。窗口标题另外写成 `L"\u5F85\u529E"` 转义，避免标题本身
+依赖源文件编码。
+
+### 在无桌面的机器上验证：`--selftest`
+
+客户端是 GUI 程序，但验收「能不能连上、能不能登录、数据对不对」不该只能靠人点。
+自检模式在无界面下把同样的动作跑一遍，输出 JSON：
+
+```bash
+todolistclient.exe --selftest \
+  --base=http://192.168.1.10:8081 \
+  --user=admin --pass=*** \
+  --report=C:\path\to\report.json
+```
+
+它覆盖 10 步：meta / setup / login / projects / my-day / tasks / calendar /
+stats / write-roundtrip / logout，每步记录耗时与失败原因。任何一步失败
+不中断，一次运行就能看到全貌。退出码 0 表示全通过。
+
+**它是诊断工具，不替代界面验收**——界面好不好看、动效顺不顺，仍然要人看。
+
+### 远端验证：`tool/win-remote.sh`
+
+把「构建 → 推到测试机 → 启动 → 抓窗口图 → 取回」固化成一条命令：
+
+```bash
+bash tool/win-remote.sh
+```
+
+它解决的是三个必须按顺序做、顺序错了会得到假故障的步骤：
+
+1. **必须先杀远端进程**，否则 `tar` 解压时 `app.so` 被占用，解压静默失败；
+2. **只传 `data/`** 就够，除非改过 C++ 否则不用重传 exe；
+3. **启动与截图都通过计划任务（InteractiveToken）执行**。通过 SSH 直接
+   `start` 的进程落在 services 会话（会话 0），窗口不可见；而
+   `CopyFromScreen` 抓到的是**调用方所在桌面**，于是截出一张纯黑的图——
+   看起来像程序没起来，其实只是抓错了会话。
+
+截图用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` 而不是屏幕复制：
+它由窗口句柄直接要一份绘制结果，不依赖调用方坐在哪个桌面，窗口被遮挡也能拿到。
+
+计划任务的 XML 要用 **UTF-16** 编码、路径写**单个反斜杠**。用
+`schtasks /tr` 传路径时它会把 `\` 规范化成 `/` 并多加尾斜杠
+（实测变成 `C:/Users/dream/tdc-test/todolistclient.exe/`），
+程序能启动但找不到 `data/`，窗口建不出来。
+
+

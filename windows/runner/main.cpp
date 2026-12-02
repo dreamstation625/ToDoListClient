@@ -1,4 +1,4 @@
-#include <flutter/dart_project.h>
+﻿#include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
@@ -26,8 +26,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
-  if (!window.Create(L"todolistclient", origin, size)) {
+  // 初始窗口按三栏布局的下限给：导航轨 208 + 内容区至少 720。
+  // 再窄会直接落到「只有内容」的单栏形态，而桌面用户第一次打开
+  // 期望看到的是完整布局。
+  Win32Window::Size size(1320, 860);
+  if (!window.Create(L"\u5F85\u529E", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

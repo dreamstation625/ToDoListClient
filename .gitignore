@@ -50,3 +50,7 @@ app.*.map.json
 /.shots/
 node_modules/
 package-lock.json
+
+# 本机回退点与临时验证产物
+.flutter-version-backup.txt
+/tmp/

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'app_state.dart';
 import 'toast.dart';
@@ -9,6 +10,8 @@ import '../features/myday/my_day_view.dart';
 import '../features/projects/project_page.dart';
 import '../features/settings/settings_view.dart';
 import '../features/stats/stats_view.dart';
+import '../features/notifications/notifications_page.dart';
+import '../features/search/search_page.dart';
 import '../features/tasks/quick_add.dart';
 
 /// 应用主框架。
@@ -32,7 +35,68 @@ class _HomeShellState extends State<HomeShell> {
   /// 项目页当前选中的项目。null 表示看项目列表。
   String? _projectId;
 
+  /// 搜索是覆盖层而不是一个 tab。
+  ///
+  /// 原因：搜索是「临时跳出当前任务」的动作，做完要回到原来那一页。
+  /// 做成 tab 就会打断用户所在位置的连续性，还得记住「我从哪来的」。
+  bool _searchOpen = false;
+
+  /// 通知中心同样做成覆盖层。
+  bool _notificationsOpen = false;
+
+  /// 未读数。进入主界面时拉一次，打开通知中心后刷新。
+  /// 不轮询：为一个低频界面持续打网络不值得，而且会让「红点」
+  /// 变成一个需要维护的实时状态。
+  int _unread = 0;
+
   final _titles = const ['我的一天', '项目', '日历', '统计', '设置'];
+
+  @override
+  void initState() {
+    super.initState();
+    // 全局快捷键要脱离焦点树，所以要挂到 HardwareKeyboard 上。
+    // 用 Shortcuts/Actions 包一层做不到：搜索框本身有焦点时，
+    // Shortcuts 会先把按键交给文本框，Ctrl+K 就永远唤不出来。
+    HardwareKeyboard.instance.addHandler(_onKey);
+    _refreshUnread();
+  }
+
+  Future<void> _refreshUnread() async {
+    try {
+      final res = await widget.state.api.notifications();
+      if (!mounted) return;
+      setState(() => _unread = res.unread);
+    } catch (_) {
+      // 未读数拉不到就不显示红点，不影响主流程。
+    }
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    super.dispose();
+  }
+
+  bool _onKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    final ctrl =
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (!ctrl) return false;
+
+    // Ctrl/Cmd + K：搜索。与多数编辑器和笔记应用一致，
+    // 用户不需要学一个新快捷键。
+    if (event.logicalKey == LogicalKeyboardKey.keyK) {
+      setState(() => _searchOpen = true);
+      return true;
+    }
+    // Esc 关闭搜索覆盖层。
+    if (event.logicalKey == LogicalKeyboardKey.escape && _searchOpen) {
+      setState(() => _searchOpen = false);
+      return true;
+    }
+    return false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -41,71 +105,131 @@ class _HomeShellState extends State<HomeShell> {
     final useRail = width >= 1100;
     final useBottomBar = width < 760;
 
-    final content = IndexedStack(
-      index: _tab,
+    final content = Stack(
       children: [
-        MyDayView(
-          state: widget.state,
-          toast: widget.toast,
-          onOpenSettings: () => setState(() => _tab = 4),
+        IndexedStack(
+          index: _tab,
+          children: [
+            MyDayView(
+              state: widget.state,
+              toast: widget.toast,
+              unread: _unread,
+              onOpenSettings: () => setState(() => _tab = 4),
+              onOpenSearch: () => setState(() => _searchOpen = true),
+              onOpenNotifications: () => setState(() => _notificationsOpen = true),
+            ),
+            ProjectPage(
+              state: widget.state,
+              toast: widget.toast,
+              projectId: _projectId,
+              onSelectProject: (id) => setState(() {
+                _projectId = id;
+                _tab = 1;
+              }),
+            ),
+            CalendarView(state: widget.state, toast: widget.toast),
+            StatsView(state: widget.state),
+            SettingsView(state: widget.state, toast: widget.toast),
+          ],
         ),
-        ProjectPage(
-          state: widget.state,
-          toast: widget.toast,
-          projectId: _projectId,
-          onSelectProject: (id) => setState(() {
-            _projectId = id;
-            _tab = 1;
-          }),
-        ),
-        CalendarView(state: widget.state, toast: widget.toast),
-        StatsView(state: widget.state),
-        SettingsView(state: widget.state, toast: widget.toast),
+        // 覆盖层盖住整个内容区（不动导航），退出后仍在原页。
+        if (_searchOpen)
+          Positioned.fill(
+            child: Material(
+              color: c.paper,
+              child: SearchPage(
+                state: widget.state,
+                toast: widget.toast,
+                onClose: () => setState(() => _searchOpen = false),
+              ),
+            ),
+          ),
+        if (_notificationsOpen)
+          Positioned.fill(
+            child: Material(
+              color: c.paper,
+              child: NotificationsPage(
+                state: widget.state,
+                toast: widget.toast,
+                onClose: () {
+                  setState(() => _notificationsOpen = false);
+                  _refreshUnread();
+                },
+              ),
+            ),
+          ),
       ],
     );
 
-    return Scaffold(
-      backgroundColor: c.paper,
-      body: SafeArea(
-        bottom: false,
-        child: Row(
-          children: [
-            if (useRail)
-              _NavRail(
+    final overlayOpen = _searchOpen || _notificationsOpen;
+
+    return PopScope(
+      // 覆盖层打开时，系统返回键要关掉覆盖层而不是退出应用。
+      // 安卓上这是唯一自然的「返回」，缺了它用户只能点左上角。
+      canPop: !overlayOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        setState(() {
+          if (_notificationsOpen) {
+            _notificationsOpen = false;
+            _refreshUnread();
+          } else {
+            _searchOpen = false;
+          }
+        });
+      },
+      child: Scaffold(
+        backgroundColor: c.paper,
+        body: SafeArea(
+          bottom: false,
+          child: Row(
+            children: [
+              if (useRail)
+                _NavRail(
+                  tab: _tab,
+                  titles: _titles,
+                  state: widget.state,
+                  onSelect: (i) => setState(() => _tab = i),
+                  onNew: () => _quickAdd(context),
+                  onSearch: () => setState(() => _searchOpen = true),
+                  unread: _unread,
+                  onNotifications: () =>
+                      setState(() => _notificationsOpen = true),
+                ),
+              Expanded(child: content),
+            ],
+          ),
+        ),
+        bottomNavigationBar: useBottomBar && !overlayOpen
+            ? _BottomBar(
                 tab: _tab,
                 titles: _titles,
-                state: widget.state,
                 onSelect: (i) => setState(() => _tab = i),
                 onNew: () => _quickAdd(context),
+              )
+            : null,
+        floatingActionButton: useBottomBar
+            ? null
+            : FloatingActionButton(
+                onPressed: () => _quickAdd(context),
+                backgroundColor: c.ink,
+                foregroundColor: c.paper,
+                elevation: 0,
+                highlightElevation: 0,
+                tooltip: '新建任务',
+                child: const Icon(Icons.add_rounded, size: 22),
               ),
-            Expanded(child: content),
-          ],
-        ),
       ),
-      bottomNavigationBar: useBottomBar
-          ? _BottomBar(
-              tab: _tab,
-              titles: _titles,
-              onSelect: (i) => setState(() => _tab = i),
-              onNew: () => _quickAdd(context),
-            )
-          : null,
-      floatingActionButton: useBottomBar
-          ? null
-          : FloatingActionButton(
-              onPressed: () => _quickAdd(context),
-              backgroundColor: c.ink,
-              foregroundColor: c.paper,
-              elevation: 0,
-              highlightElevation: 0,
-              tooltip: '新建任务',
-              child: const Icon(Icons.add_rounded, size: 22),
-            ),
     );
   }
 
   void _quickAdd(BuildContext context) {
-    QuickAddSheet.show(context, widget.state, widget.toast, projectId: _projectId);
+    QuickAddSheet.show(
+      context,
+      widget.state,
+      widget.toast,
+      projectId: _projectId,
+    );
   }
 }
 
@@ -117,6 +241,9 @@ class _NavRail extends StatelessWidget {
     required this.state,
     required this.onSelect,
     required this.onNew,
+    required this.onSearch,
+    required this.unread,
+    required this.onNotifications,
   });
 
   final int tab;
@@ -124,6 +251,9 @@ class _NavRail extends StatelessWidget {
   final AppState state;
   final ValueChanged<int> onSelect;
   final VoidCallback onNew;
+  final VoidCallback onSearch;
+  final int unread;
+  final VoidCallback onNotifications;
 
   @override
   Widget build(BuildContext context) {
@@ -146,7 +276,12 @@ class _NavRail extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(Space.x4, Space.x4, Space.x4, Space.x5),
+            padding: const EdgeInsets.fromLTRB(
+              Space.x4,
+              Space.x4,
+              Space.x4,
+              Space.x5,
+            ),
             child: Row(
               children: [
                 Container(
@@ -159,7 +294,13 @@ class _NavRail extends StatelessWidget {
                   child: Icon(Icons.check_rounded, size: 16, color: c.paper),
                 ),
                 const SizedBox(width: Space.x2),
-                Text('待办', style: Type.title(c).copyWith(fontFamily: Type.display, fontFamilyFallback: Type.displayFallback)),
+                Text(
+                  '待办',
+                  style: Type.title(c).copyWith(
+                    fontFamily: Type.display,
+                    fontFamilyFallback: Type.displayFallback,
+                  ),
+                ),
               ],
             ),
           ),
@@ -177,6 +318,21 @@ class _NavRail extends StatelessWidget {
           ),
           const SizedBox(height: Space.x3),
           _RailItem(
+            label: '搜索',
+            icon: Icons.search_rounded,
+            active: false,
+            quiet: true,
+            onTap: onSearch,
+          ),
+          _RailItem(
+            label: '通知',
+            icon: Icons.notifications_none_rounded,
+            active: false,
+            quiet: true,
+            badge: unread,
+            onTap: onNotifications,
+          ),
+          _RailItem(
             label: '新建任务',
             icon: Icons.add_rounded,
             active: false,
@@ -185,17 +341,27 @@ class _NavRail extends StatelessWidget {
           ),
           const Spacer(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(Space.x4, Space.x3, Space.x4, Space.x4),
+            padding: const EdgeInsets.fromLTRB(
+              Space.x4,
+              Space.x3,
+              Space.x4,
+              Space.x4,
+            ),
             child: Row(
               children: [
                 Container(
                   width: 22,
                   height: 22,
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: c.line, shape: BoxShape.circle),
+                  decoration: BoxDecoration(
+                    color: c.line,
+                    shape: BoxShape.circle,
+                  ),
                   child: Text(
                     (state.username ?? '?').substring(0, 1).toUpperCase(),
-                    style: Type.tiny(c).copyWith(color: c.ink2, fontWeight: FontWeight.w600),
+                    style: Type.tiny(
+                      c,
+                    ).copyWith(color: c.ink2, fontWeight: FontWeight.w600),
                   ),
                 ),
                 const SizedBox(width: Space.x2),
@@ -222,6 +388,7 @@ class _RailItem extends StatefulWidget {
     required this.active,
     required this.onTap,
     this.quiet = false,
+    this.badge = 0,
   });
 
   final String label;
@@ -229,6 +396,9 @@ class _RailItem extends StatefulWidget {
   final bool active;
   final VoidCallback onTap;
   final bool quiet;
+
+  /// 未读数。0 表示不显示。
+  final int badge;
 
   @override
   State<_RailItem> createState() => _RailItemState();
@@ -240,7 +410,11 @@ class _RailItemState extends State<_RailItem> {
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context).colors;
-    final fg = widget.active ? c.ink : widget.quiet ? c.ink3 : c.ink2;
+    final fg = widget.active
+        ? c.ink
+        : widget.quiet
+        ? c.ink3
+        : c.ink2;
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
@@ -260,8 +434,8 @@ class _RailItemState extends State<_RailItem> {
             color: widget.active
                 ? c.ink.withValues(alpha: 0.07)
                 : _hover
-                    ? c.ink.withValues(alpha: 0.045)
-                    : Colors.transparent,
+                ? c.ink.withValues(alpha: 0.045)
+                : Colors.transparent,
           ),
           child: Row(
             children: [
@@ -291,6 +465,31 @@ class _RailItemState extends State<_RailItem> {
                   fontWeight: widget.active ? FontWeight.w500 : FontWeight.w400,
                 ),
               ),
+              if (widget.badge > 0) ...[
+                const Spacer(),
+                // 未读数放右端而不是图标右上角：导航轨一行很长，
+                // 贴在图标的角标会离文字太近，反而不好读。
+                Container(
+                  constraints: const BoxConstraints(minWidth: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.accent,
+                    borderRadius: BorderRadius.circular(Radii.full),
+                  ),
+                  child: Text(
+                    widget.badge > 99 ? '99+' : '${widget.badge}',
+                    textAlign: TextAlign.center,
+                    style: Type.tiny(c).copyWith(
+                      color: c.paper,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -397,7 +596,6 @@ class _BottomBar extends StatelessWidget {
                 ),
               ),
             ),
-
           ],
         ),
       ),
@@ -406,7 +604,11 @@ class _BottomBar extends StatelessWidget {
 }
 
 class _BottomItem extends StatelessWidget {
-  const _BottomItem({required this.label, required this.icon, required this.active});
+  const _BottomItem({
+    required this.label,
+    required this.icon,
+    required this.active,
+  });
 
   final String label;
   final IconData icon;
@@ -421,10 +623,7 @@ class _BottomItem extends StatelessWidget {
       children: [
         Icon(icon, size: 19, color: fg),
         const SizedBox(height: 2),
-        Text(
-          label,
-          style: Type.tiny(c).copyWith(color: fg, fontSize: 10.5),
-        ),
+        Text(label, style: Type.tiny(c).copyWith(color: fg, fontSize: 10.5)),
       ],
     );
   }

@@ -42,11 +42,41 @@ flutter build apk --release        # 发布包（当前用 debug 签名，见下
 
 | 项 | 要求 | 本机踩到的坑 |
 | --- | --- | --- |
-| Flutter | 3.35.3 / Dart 3.9.2 | SDK 在 `E:\Software\flutter`，未加进系统 PATH |
+| Flutter | **3.50.1 / Dart 3.14.0** | SDK 在 `E:\Software\flutter`，未加进系统 PATH |
 | Android SDK | 已装 platform-tools、build-tools、NDK | `cmdline-tools` 缺失，`flutter doctor` 会报缺组件；不影响构建 |
-| JDK | **21** | Android Studio 自带的旧 jbr 缺 `lib/jvm.cfg`；2026 版 jbr 是 JDK 25，Gradle 8.12 不认。已在 `android/gradle.properties` 钉住 `org.gradle.java.home` |
-| Windows 桌面 | VS 2026 + 「使用 C++ 的桌面开发」工作负载 + Windows 10/11 SDK | 本机 VS 装了但**未装 C++ 工作负载**，`flutter build windows` 会报 `Unable to find suitable Visual Studio toolchain` |
+| JDK | **21** | Android Studio 自带的旧 jbr 缺 `lib/jvm.cfg`；2026 版 jbr 是 JDK 25，Gradle 不认。已 `flutter config --jdk-dir` + `org.gradle.java.home` 双钉 |
+| Gradle | **9.3.1** | Flutter 3.50 强制要求 ≥ 9.3.1（低于会直接拒绝构建） |
+| AGP | **9.1.1** | 同上，低于 9.1.1 会被 flutter-gradle-plugin 拒绝 |
+| KGP | **2.2.20** | 2.1.0 对 Gradle 9 / AGP 9 太旧；且 `kotlinOptions.jvmTarget` 已废弃并编译报错，必须改顶层 `kotlin { compilerOptions { ... } }` |
+| NDK | **27.0.12077973** | 本机 `28.2.13676358` 是**空壳目录**（无 `source.properties`），AGP 直接 `CXX1101`。已在 `build.gradle.kts` 钉住 27 |
+| Windows 桌面 | VS 2026 + 「使用 C++ 的桌面开发」工作负载 + Windows 10/11 SDK + CMake | VS 2026 的 `CommonExtensions/Microsoft/CMake` 是空的，Flutter 依赖它；需另装 CMake 并进 PATH |
 | 符号链接 | Windows 开发者模式 | 带插件的构建需要符号链接；开发者模式关闭时 `flutter pub get` 报 `Building with plugins requires symlink support` |
+
+### 升级 Flutter 时连带要动的四处
+
+Flutter 大版本升级会同时抬高 Gradle / AGP / KGP / NDK 的下限，缺一项都构建不过：
+
+```text
+android/gradle/wrapper/gradle-wrapper.properties   distributionUrl → gradle-9.3.1-all.zip
+android/settings.gradle.kts                        com.android.application 9.1.1
+                                                   org.jetbrains.kotlin.android 2.2.20
+android/app/build.gradle.kts                       ndkVersion "27.0.12077973"
+                                                   kotlin { compilerOptions { jvmTarget } }
+```
+
+两个配套事项：
+
+1. **Gradle 发行包国内下载会被截断。** `services.gradle.org` 会 307 跳到 GitHub
+   Releases，下到 15MB 左右断流，wrapper 报 `zip END header not found`。
+   用腾讯镜像手动放到缓存目录即可（HTTP 200，234MB 完整）：
+   ```bash
+   D=$(ls -d ~/.gradle/wrapper/dists/gradle-9.3.1-all/*/ | head -1)
+   curl -L -o "$D/gradle-9.3.1-all.zip" \
+     https://mirrors.cloud.tencent.com/gradle/gradle-9.3.1-all.zip
+   ```
+2. **构建失败后要清 `build/` 再重试。** Kotlin 增量缓存会留下半截状态，
+   表现为 `Could not close incremental caches in .../caches-jvm/...`，
+   这个报错与代码无关，是上一次失败的残留。
 
 `flutter doctor` 在本机会有多项 `crashed`，原因是它调用的 `reg.exe` 被安全策略禁用，
 **不代表环境损坏**。判断能否构建以实际 `flutter build` 结果为准。

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -110,8 +111,15 @@ class ApiClient {
     }
 
     final text = await streamed.stream.bytesToString();
-    final status = streamed.statusCode;
+    return _decode(streamed.statusCode, text, streamed.headers);
+  }
 
+  /// 把响应体解成 [ApiResponse] 或抛出 [ApiException]。
+  ///
+  /// 抽出来给 [send] 与 [sendMultipart] 共用：上传失败时服务端同样
+  /// 返回 `{code, message, fields}`，错误提示必须与普通请求一模一样，
+  /// 否则用户会以为是两种不同的故障。
+  ApiResponse _decode(int status, String text, Map<String, String> headers) {
     if (status == 204 || text.isEmpty) {
       if (status >= 400) {
         throw ApiException(
@@ -120,7 +128,7 @@ class ApiClient {
           message: '请求失败（HTTP $status）',
         );
       }
-      return ApiResponse(status: status, data: null, headers: streamed.headers);
+      return ApiResponse(status: status, data: null, headers: headers);
     }
 
     Object? decoded;
@@ -146,7 +154,7 @@ class ApiClient {
       );
     }
 
-    return ApiResponse(status: status, data: decoded, headers: streamed.headers);
+    return ApiResponse(status: status, data: decoded, headers: headers);
   }
 
   void _applySessionHeaders(http.Request request) {
@@ -155,6 +163,71 @@ class ApiClient {
           _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
     }
     _requireCsrf(request);
+  }
+
+  /// 上传文件。
+  ///
+  /// 单独一个入口而不是让 [send] 兼容 multipart，原因有两个：
+  ///
+  /// 1. **不能设 `Content-Type`。** multipart 的 Content-Type 里带
+  ///    `boundary`，必须由 `MultipartRequest` 自己生成。手写一个
+  ///    `multipart/form-data` 会丢掉 boundary，服务端直接 400。
+  /// 2. **上传可能要几十秒。** 默认 20 秒超时对一张照片勉强够，
+  ///    对附件（上限由实例配置）不够，所以这里允许传更长的超时。
+  ///
+  /// 其余语义（Cookie、CSRF、错误解析）与 [send] 保持一致——共用
+  /// 一套会话与错误处理，避免上传路径成为绕过 CSRF 的后门。
+  Future<ApiResponse> sendMultipart(
+    String method,
+    String path, {
+    required List<({String field, String filename, List<int> bytes})> files,
+    Map<String, String> fields = const {},
+    Duration timeout = const Duration(minutes: 2),
+  }) async {
+    final uri = Uri.parse('$baseUrl$path');
+    final request = http.MultipartRequest(method, uri)
+      ..fields.addAll(fields);
+    for (final f in files) {
+      request.files.add(http.MultipartFile.fromBytes(
+        f.field,
+        f.bytes,
+        filename: f.filename,
+      ));
+    }
+
+    // 只补 Cookie 与 CSRF，不碰 Content-Type：boundary 由 request 自己写。
+    if (_cookies.isNotEmpty) {
+      request.headers['Cookie'] =
+          _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    }
+    _requireCsrf(request);
+
+    http.StreamedResponse streamed;
+    try {
+      streamed = await _http.send(request).timeout(timeout);
+    } on SocketException catch (e) {
+      throw ApiException(
+        status: 0,
+        code: 'client.network',
+        message: '无法连接服务：${e.message}',
+      );
+    } on HttpException catch (e) {
+      throw ApiException(
+        status: 0,
+        code: 'client.network',
+        message: '上传失败：${e.message}',
+      );
+    } on TimeoutException {
+      throw const ApiException(
+        status: 0,
+        code: 'client.timeout',
+        message: '上传超时。文件可能较大，或网络较慢。',
+      );
+    }
+
+    _captureCookies(streamed.headers);
+    final text = await streamed.stream.bytesToString();
+    return _decode(streamed.statusCode, text, streamed.headers);
   }
 
   /// 会下发令牌、因此自身不需要令牌的路径。用后缀匹配，
@@ -184,7 +257,7 @@ class ApiClient {
   ///
   /// 之所以要在本地就拦下来：发出去会拿到 403「禁止访问」，
   /// 从这句话看不出是令牌没拿到，排查会绕很远。
-  void _requireCsrf(http.Request request) {
+  void _requireCsrf(http.BaseRequest request) {
     final method = request.method.toUpperCase();
     if (method == 'GET' || method == 'HEAD' || method == 'OPTIONS') return;
     if (_tokenIssuingPaths.any((p) => request.url.path.endsWith(p))) return;

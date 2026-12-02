@@ -175,6 +175,13 @@ abstract final class Motion {
 
   /// 列表项错峰进入的最大条数。超过这个数量再错峰，用户已经在等了。
   static const staggerCap = 6;
+
+  /// 输入防抖。
+  ///
+  /// 250ms 是「打字停顿」与「等待感」之间的折中：低于 150ms 时，
+  /// 中文输入法在拼音阶段的连续变更仍会打出多条请求；高于 400ms
+  /// 会让停手后的结果出现明显延迟。
+  static const debounce = Duration(milliseconds: 250);
 }
 
 /// 排版。

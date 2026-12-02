@@ -54,3 +54,7 @@ package-lock.json
 # 本机回退点与临时验证产物
 .flutter-version-backup.txt
 /tmp/
+
+# Android 构建产物
+/android/build/
+/android/.gradle/

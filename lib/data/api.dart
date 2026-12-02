@@ -347,6 +347,82 @@ class Api {
     await client.send('POST', '/api/v1/notifications/read-all');
   }
 
+  /// 标一条为已读。返回（该条通知，未读总数）。
+  ///
+  /// 后端是幂等的：重复标已读不报错也不改时间戳，所以这里不需要
+  /// 「只在未读时才发」的前置判断。返回未读数是为了让红点与服务端同源，
+  /// 本地自己减一会和列表对不上。
+  Future<(Map<String, dynamic>, int)> markNotificationRead(String id) async {
+    final r = await client.send('POST', '/api/v1/notifications/$id/read');
+    final map = r.asMap;
+    return (
+      (map['item'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{},
+      (map['unread'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /* --- 附件 ----------------------------------------------------------- */
+
+  /// 列出任务附件。任务不存在会 404（而不是空列表）——这个区别有意义：
+  /// 「没有附件」与「任务没了」要能分开。
+  Future<List<Attachment>> attachments(String taskId) async {
+    final r = await client.send('GET', '/api/v1/tasks/$taskId/attachments');
+    final map = r.asMap;
+    return (map['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Attachment.fromJson(e.cast<String, dynamic>()))
+        .toList();
+  }
+
+  /// 上传一个附件。
+  ///
+  /// 单文件上传时响应体是附件对象，多文件时是 `{items: [...]}`。
+  /// 这里只传一个文件，仍然两种形状都兼容——后端的形状取决于
+  /// 请求里有几个 `file` 字段，客户端不该假设它一定是单对象。
+  Future<Attachment> uploadAttachment(
+    String taskId, {
+    required String filename,
+    required List<int> bytes,
+  }) async {
+    final r = await client.sendMultipart(
+      'POST',
+      '/api/v1/tasks/$taskId/attachments',
+      files: [(field: 'file', filename: filename, bytes: bytes)],
+    );
+    final map = r.asMap;
+    final items = map['items'];
+    if (items is List && items.isNotEmpty) {
+      return Attachment.fromJson((items.first as Map).cast<String, dynamic>());
+    }
+    return Attachment.fromJson(map);
+  }
+
+  /// 移除附件。
+  ///
+  /// 正文仍用 `attachment://<id>` 引用它时，不带 force 会返回 409，
+  /// `fields.references` 给出引用处数。这里把这个数字透出去，
+  /// 让界面能问一句「正文里还有 3 处引用，仍要删除吗」，
+  /// 而不是笼统地报「冲突」。
+  Future<void> deleteAttachment(String id, {bool force = false}) async {
+    await client.send('DELETE', '/api/v1/attachments/$id${force ? '?force=1' : ''}');
+  }
+
+  /// 下载附件原始字节。
+  Future<List<int>> downloadAttachment(String id) async {
+    final r = await client.send('GET', '/api/v1/attachments/$id', raw: true);
+    return r.bytes ?? const [];
+  }
+
+  /// 把相对路径（`/api/v1/attachments/xxx`）拼成可直接请求的绝对地址。
+  ///
+  /// 后端刻意返回相对路径，这样实例挂在反代子路径下也能工作。
+  /// 拼装放在这一层，界面不需要知道 baseUrl。
+  String absoluteUrl(String path) {
+    if (path.startsWith('http://') || path.startsWith('https://')) return path;
+    final base = client.baseUrl;
+    return path.startsWith('/') ? '$base$path' : '$base/$path';
+  }
+
   String _qs(Map<String, String> params) {
     if (params.isEmpty) return '';
     final encoded = params.entries

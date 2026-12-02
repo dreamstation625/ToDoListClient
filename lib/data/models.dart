@@ -753,6 +753,98 @@ class Account {
       );
 }
 
+/// Office 预览的可用状态。
+///
+/// 只有 [ready] 能在线看，其余一律只能下载。这个区别必须在界面上
+/// 表现出来：上传成功不等于能预览，用户点「预览」失败会以为是 bug。
+enum PreviewState {
+  ready('ready'),
+  pending('pending'),
+  failed('failed'),
+  unsupported('unsupported');
+
+  const PreviewState(this.wire);
+
+  final String wire;
+
+  static PreviewState parse(String? v) => switch (v) {
+        'ready' => PreviewState.ready,
+        'pending' => PreviewState.pending,
+        'failed' => PreviewState.failed,
+        _ => PreviewState.unsupported,
+      };
+
+  String get label => switch (this) {
+        PreviewState.ready => '可预览',
+        PreviewState.pending => '转换中',
+        PreviewState.failed => '转换失败',
+        PreviewState.unsupported => '仅下载',
+      };
+}
+
+/// 任务附件。
+///
+/// `url` 与 `previewUrl` 都是**相对路径**（后端刻意如此，方便实例挂在
+/// 反代子路径下）。下载或预览时必须拼上实例 baseUrl，不能当成绝对地址。
+class Attachment {
+  const Attachment({
+    required this.id,
+    required this.taskId,
+    required this.name,
+    required this.mediaType,
+    required this.sizeBytes,
+    required this.previewState,
+    required this.createdAt,
+    required this.url,
+    required this.previewUrl,
+  });
+
+  final String id;
+  final String taskId;
+
+  /// 原文件名。同一任务内唯一。
+  final String name;
+
+  /// 由扩展名归一化得到，不采信客户端声明的类型。
+  final String mediaType;
+  final int sizeBytes;
+  final PreviewState previewState;
+  final DateTime? createdAt;
+
+  /// 下载地址，恒存在。
+  final String url;
+
+  /// 仅 [previewState] 为 ready 时非空。
+  final String? previewUrl;
+
+  bool get canPreview => previewState == PreviewState.ready && (previewUrl?.isNotEmpty ?? false);
+
+  static Attachment fromJson(Map<String, dynamic> m) => Attachment(
+        id: '${m['id'] ?? ''}',
+        taskId: '${m['taskId'] ?? ''}',
+        name: '${m['name'] ?? ''}',
+        mediaType: '${m['mediaType'] ?? 'application/octet-stream'}',
+        sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
+        previewState: PreviewState.parse(m['previewState'] as String?),
+        createdAt: _dt(m['createdAt']),
+        url: '${m['url'] ?? ''}',
+        previewUrl: m['previewUrl'] as String?,
+      );
+
+  /// 人读的文件大小。1024 进制，与文件管理器一致。
+  String get sizeLabel {
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    if (sizeBytes < 1024 * 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(sizeBytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
+  }
+
+  /// 是否是可内联显示的图片。用来决定列表里要不要给缩略图位置。
+  bool get isImage => mediaType.startsWith('image/');
+}
+
 DateTime? _dt(Object? v) {
   if (v is! String || v.isEmpty) return null;
   return DateTime.tryParse(v)?.toLocal();

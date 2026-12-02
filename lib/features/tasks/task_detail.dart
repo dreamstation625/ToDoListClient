@@ -7,6 +7,7 @@ import '../../data/datetime.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
+import 'attachment_section.dart';
 import '../connect/connect_page.dart';
 import 'task_row.dart' show priorityLabel;
 
@@ -496,7 +497,15 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
               isDense: true,
             ),
           ),
-          const SizedBox(height: Space.x4),
+          const SizedBox(height: Space.x5),
+          // 附件放在「预计工时」之前：说明之后紧接「这条任务带什么料」，
+          // 比排在一堆数字后面更符合阅读顺序。
+          AttachmentSection(
+            state: widget.state,
+            toast: widget.toast,
+            taskId: widget.taskId,
+          ),
+          const SizedBox(height: Space.x5),
           _SectionLabel('预计工时', c),
           const SizedBox(height: Space.x1),
           Row(

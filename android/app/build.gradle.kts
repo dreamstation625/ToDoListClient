@@ -5,18 +5,28 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+kotlin {
+    // KGP 2.2 起 `android { kotlinOptions { jvmTarget = ... } }` 已废弃并
+    // 直接编译报错，必须改用顶层的 compilerOptions DSL。
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    }
+}
+
 android {
     namespace = "com.dreamstation625.todolistclient"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // 钉住 NDK 版本而不是跟 flutter.ndkVersion。
+    //
+    // 本机 SDK 里 28.2.13676358 是个空壳目录（没有 source.properties），
+    // 而 Flutter 3.50 默认要的就是它，于是 AGP 直接 CXX1101 失败。
+    // 27.0.12077973 是完整安装，本项目没有自写 native 代码，
+    // NDK 只被插件用来链接系统库，降到 27 无副作用。
+    ndkVersion = "27.0.12077973"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
     }
 
     defaultConfig {

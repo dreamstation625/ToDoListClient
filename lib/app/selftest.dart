@@ -91,6 +91,31 @@ class SelfTest {
         return {'total': page.total, 'returned': page.items.length};
       });
 
+      await _step('search', () async {
+        // 搜索是全项目检索，用 tasks 的第一条标题当关键词，
+        // 这样不依赖实例里恰好有某个固定词。
+        final all = await api.tasks(limit: 1);
+        if (all.items.isEmpty) return {'skipped': '实例里没有任务'};
+        final keyword = all.items.first.title;
+        final hit = await api.tasks(search: keyword, limit: 20);
+        _expect(hit.items.isNotEmpty, '用现有任务标题「$keyword」搜不到任何结果');
+        // 空 search 与不传不等价：后端会当成「检索空关键字」返回 0 条。
+        // 这里确认客户端确实没把空串写进查询串。
+        final noFilter = await api.tasks(limit: 1);
+        _expect(noFilter.total > 0, '不传 search 时不该查不到东西');
+        return {'keyword': keyword, 'hits': hit.items.length, 'total': hit.total};
+      });
+
+      await _step('notifications', () async {
+        final res = await api.notifications();
+        // 未读数永远不应超过总数，超了说明两处统计不同源。
+        _expect(
+          res.unread <= res.items.length || res.items.length == 50,
+          '未读 ${res.unread} 大于本次返回的条数 ${res.items.length}',
+        );
+        return {'items': res.items.length, 'unread': res.unread};
+      });
+
       await _step('calendar', () async {
         final today = _todayIso();
         final w = await api.calendar(
@@ -128,6 +153,35 @@ class SelfTest {
         final reopened = await api.reopen(created.id);
         await api.deleteTask(created.id, version: reopened.version);
         return {'created': created.id, 'deleted': true};
+      });
+
+      await _step('attachments', () async {
+        // 附件要真有任务才能挂，所以单独造一条再删掉。
+        final task = await api.createTask(title: '自检附件载体，可忽略');
+        try {
+          final up = await api.uploadAttachment(
+            task.id,
+            filename: 'selftest.txt',
+            bytes: 'selftest payload'.codeUnits,
+          );
+          _expect(up.id.isNotEmpty, '上传后没返回附件 id');
+          _expect(up.sizeBytes > 0, '附件大小是 0');
+
+          final list = await api.attachments(task.id);
+          _expect(list.any((a) => a.id == up.id), '列表里找不到刚上传的附件');
+
+          final bytes = await api.downloadAttachment(up.id);
+          _expect(bytes.isNotEmpty, '下载回来是空的');
+
+          await api.deleteAttachment(up.id);
+          final after = await api.attachments(task.id);
+          _expect(after.isEmpty, '删除后列表里还有附件');
+          return {'id': up.id, 'size': up.sizeBytes, 'preview': up.previewState.wire};
+        } finally {
+          // 载体任务一定清掉，否则每跑一次自检就多一条垃圾。
+          final latest = await api.task(task.id);
+          await api.deleteTask(task.id, version: latest.version);
+        }
       });
 
       await _step('logout', () async {

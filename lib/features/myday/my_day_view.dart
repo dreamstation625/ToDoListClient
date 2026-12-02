@@ -27,6 +27,9 @@ class MyDayView extends StatefulWidget {
     required this.state,
     required this.toast,
     this.onOpenSettings,
+    this.onOpenSearch,
+    this.onOpenNotifications,
+    this.unread = 0,
   });
 
   final AppState state;
@@ -34,6 +37,15 @@ class MyDayView extends StatefulWidget {
 
   /// 手机端没有侧栏，设置入口由外壳注入，避免这一页直接依赖路由。
   final VoidCallback? onOpenSettings;
+
+  /// 搜索入口。宽屏靠 Ctrl+K，手机没有键盘，必须在页面上给一个。
+  final VoidCallback? onOpenSearch;
+
+  /// 通知入口。同样只有窄屏放在这里，宽屏用左侧导航轨。
+  final VoidCallback? onOpenNotifications;
+
+  /// 未读数，用于页头红点。
+  final int unread;
 
   @override
   State<MyDayView> createState() => _MyDayViewState();
@@ -194,6 +206,9 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
                 loading: _loading,
                 onNew: () => _showQuickAdd(context),
                 onOpenSettings: widget.onOpenSettings ?? () {},
+                onOpenSearch: widget.onOpenSearch ?? () {},
+                onOpenNotifications: widget.onOpenNotifications ?? () {},
+                unread: widget.unread,
               ),
             ),
           ),
@@ -335,12 +350,20 @@ class _Header extends StatelessWidget {
     required this.loading,
     required this.onNew,
     required this.onOpenSettings,
+    required this.onOpenSearch,
+    required this.onOpenNotifications,
+    required this.unread,
   });
 
   final MyDay? day;
   final bool loading;
   final VoidCallback onNew;
   final VoidCallback onOpenSettings;
+  final VoidCallback onOpenSearch;
+  final VoidCallback onOpenNotifications;
+
+  /// 未读数。0 时不显示红点。
+  final int unread;
 
   @override
   Widget build(BuildContext context) {
@@ -363,44 +386,69 @@ class _Header extends StatelessWidget {
               style: Type.label(c),
             ),
             const Spacer(),
-            // 设置入口。手机底部导航只放四个主入口，设置放这里，
-            // 与日期同一行、靠右，不占额外高度。
-            if (!wide)
+            // 搜索、通知、设置放在日期同一行靠右：三者都不是主流程，
+            // 但都需要在手机上可达，塞进标题行不占额外高度。
+            if (!wide) ...[
+              _HeaderIcon(
+                icon: Icons.search_rounded,
+                tooltip: '搜索',
+                onTap: onOpenSearch,
+              ),
+              const SizedBox(width: Space.x1),
+              _HeaderIcon(
+                icon: Icons.notifications_none_rounded,
+                tooltip: '通知',
+                badge: unread,
+                onTap: onOpenNotifications,
+              ),
+              const SizedBox(width: Space.x1),
               _HeaderIcon(
                 icon: Icons.settings_outlined,
                 tooltip: '设置',
                 onTap: onOpenSettings,
               ),
+            ],
           ],
         ),
         const SizedBox(height: Space.x3),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
+            // 标题与计数按**基线**对齐，不是按盒子底边。
+            //
+            // 两者字号差得很大（displayMedium vs tiny），行高也不同，
+            // 用 end 对齐会让底边贴在一起而字形底部错开——实测「0」
+            // 比「今天」高了 21px，看起来像数字飘着。
+            // 基线对齐是排版里正确的做法：底部对齐的是字形，不是盒子。
             Expanded(
-              child: Text(
-                '今天',
-                style: (wide ? Type.displayLarge(c) : Type.displayMedium(c)),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '今天',
+                      style: (wide ? Type.displayLarge(c) : Type.displayMedium(c)),
+                    ),
+                  ),
+                  if (!loading && total > 0)
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(text: '$done', style: Type.numeral(c)),
+                          TextSpan(
+                            text: ' / $total 已完成',
+                            style: Type.tiny(c).copyWith(color: c.ink3),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
             ),
-            if (!loading && total > 0)
-              Padding(
-                padding: const EdgeInsets.only(bottom: Space.x2),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text('$done', style: Type.numeral(c)),
-                    Text(
-                      ' / $total 已完成',
-                      style: Type.tiny(c).copyWith(color: c.ink3),
-                    ),
-                  ],
-                ),
-              ),
             if (!wide)
               Padding(
-                padding: const EdgeInsets.only(left: Space.x3, bottom: Space.x1),
+                padding: const EdgeInsets.only(left: Space.x3),
                 child: _NewButton(onTap: onNew, compact: true),
               ),
           ],
@@ -616,11 +664,19 @@ class _ErrorBlock extends StatelessWidget {
 /// 页头上的小图标按钮。与任务行里的动作按钮同样大小，
 /// 保证「同一层级的点击目标尺寸一致」。
 class _HeaderIcon extends StatefulWidget {
-  const _HeaderIcon({required this.icon, required this.tooltip, required this.onTap});
+  const _HeaderIcon({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.badge = 0,
+  });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
+
+  /// 未读数。0 时不画点。
+  final int badge;
 
   @override
   State<_HeaderIcon> createState() => _HeaderIconState();
@@ -640,14 +696,35 @@ class _HeaderIconState extends State<_HeaderIcon> {
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: widget.onTap,
-          child: Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(Radii.sm),
-              color: _hover ? c.paperSunk : Colors.transparent,
-            ),
-            child: Icon(widget.icon, size: 17, color: _hover ? c.ink : c.ink3),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(Radii.sm),
+                  color: _hover ? c.paperSunk : Colors.transparent,
+                ),
+                child: Icon(widget.icon, size: 17, color: _hover ? c.ink : c.ink3),
+              ),
+              // 未读点压在图标右上角。只画一个 5px 的点不写数字：
+              // 页头这三个图标挨得很近，数字会把它们挤开。
+              if (widget.badge > 0)
+                Positioned(
+                  right: 6,
+                  top: 6,
+                  child: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: c.accent,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.paper, width: 1),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),

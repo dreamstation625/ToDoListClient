@@ -310,8 +310,8 @@ class _SearchPageState extends State<SearchPage> {
         icon: Icons.search_rounded,
         title: '搜索任务',
         body: hasKeyboard
-            ? '输入关键词，会在全部项目中查找标题与说明。\n用 Ctrl+K 随时唤出这个框。'
-            : '输入关键词，会在全部项目中查找标题与说明。',
+            ? '搜标题和说明。按 Ctrl+K 可随时打开。'
+            : '搜标题和说明。',
       );
     }
     if (_searching && _results.isEmpty) {
@@ -328,8 +328,8 @@ class _SearchPageState extends State<SearchPage> {
         icon: Icons.search_off_rounded,
         title: '没有匹配',
         body: _hideClosed
-            ? '「$_query」在未完成的任务里没有结果。可能已完成，试着关掉「只看未完成」。'
-            : '「$_query」没有结果。换个词，或检查拼写。',
+            ? '未完成任务里没有「$_query」。关掉「只看未完成」也许能找到。'
+            : '没有「$_query」。换个词试试。',
       );
     }
 

@@ -73,7 +73,21 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
       _error = null;
     });
     try {
-      final day = await widget.state.api.myDay();
+      // 走缓存回退：联网失败时如果本机有上次的快照，仍然显示出来
+      // 并标注「离线」，而不是把整页变成错误提示。
+      //
+      // 缓存键带上日期：昨天的快照不能拿来当今天用，
+      // 「我的一天」本身就是按日期变化的视图。
+      final day = await widget.state.cached<MyDay>(
+        key: 'my-day:${todayIso()}',
+        // 一次请求同时拿到「模型」与「要缓存的原始响应」：
+        // 缓存存原始 JSON，解析成模型只是顺便。
+        fetch: () async {
+          final raw = await widget.state.api.myDayRaw();
+          return (value: MyDay.fromJson(raw), snapshot: raw);
+        },
+        decode: (json) => MyDay.fromJson((json as Map).cast<String, dynamic>()),
+      );
       if (!mounted) return;
       setState(() {
         _day = day;
@@ -82,10 +96,22 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = _friendlyLoadError(e);
         _loading = false;
       });
     }
+  }
+
+  /// 把「离线且没有缓存」翻译成用户能理解的一句话。
+  ///
+  /// 原始异常是 `SocketException: ...`，对用户毫无意义；而直接说
+  /// 「加载失败」又没告诉他能做什么。文档第 6 节要求「对未缓存的内容
+  /// 显示原因」，所以这里说清两件事：为什么没有、该怎么办。
+  static String _friendlyLoadError(Object e) {
+    if (e is ApiException && e.status == 0) {
+      return '连不上服务，本页还没有缓存。';
+    }
+    return e.toString();
   }
 
   Future<void> _toggle(MyDayItem item) async {
@@ -212,6 +238,18 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
               ),
             ),
           ),
+          // 离线横幅：展示的是缓存时必须说清「这不是最新的」。
+          // 没有这条，用户会以为昨天改的东西没生效，或者以为任务被删了。
+          if (!_loading && _error == null && widget.state.showingCache)
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(pad, Space.x3, pad, 0),
+              sliver: SliverToBoxAdapter(
+                child: _OfflineBanner(
+                  syncedAt: widget.state.lastSyncedAt,
+                  onRetry: _load,
+                ),
+              ),
+            ),
           if (_error != null)
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: pad, vertical: Space.x6),
@@ -621,7 +659,7 @@ class _EmptyState extends StatelessWidget {
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 380),
           child: Text(
-            '在项目里挑几条加入今天，或者直接写一条新任务。',
+            '从项目里挑几条，或新建一条任务。',
             style: Type.bodyDim(c),
           ),
         ),
@@ -729,5 +767,65 @@ class _HeaderIconState extends State<_HeaderIcon> {
         ),
       ),
     );
+  }
+}
+
+/// 「显示的是离线缓存」提示条。
+///
+/// 设计上刻意做得轻：一条细边 + 一行小字，不抢内容。但必须存在——
+/// 断网时如果界面和平时一模一样，用户会以为数据是实时的，
+/// 于是把「昨天改的没同步」当成 bug 报上来。
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner({required this.syncedAt, required this.onRetry});
+
+  final DateTime? syncedAt;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    // 「刚刚同步的内容」比「显示 刚刚 同步的内容」顺；中文里时间状语
+    // 与动词之间不该有空格。时间短语整体作为定语时也不加「的」，
+    // 保持提示条短。
+    final when = syncedAt == null ? '较早前' : _ago(syncedAt!);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Space.x3, vertical: Space.x2),
+      decoration: BoxDecoration(
+        color: c.warnSoft,
+        borderRadius: BorderRadius.circular(Radii.sm),
+        border: Border.all(color: c.warn.withValues(alpha: 0.24)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 14, color: c.warn),
+          const SizedBox(width: Space.x2),
+          Expanded(
+            child: Text(
+              '离线 · 同步于 $when，改动需联网',
+              style: Type.tiny(c).copyWith(color: c.warn, height: 1.4),
+            ),
+          ),
+          GestureDetector(
+            onTap: onRetry,
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.only(left: Space.x2),
+              child: Text('重试', style: Type.tiny(c).copyWith(color: c.warn)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 相对时间。超过一天就直接说「1 天前」，不再细到小时——
+  /// 离线一天以上时，精确到小时没有意义。
+  static String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return '刚刚';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
+    if (d.inHours < 24) return '${d.inHours} 小时前';
+    return '${d.inDays} 天前';
   }
 }

@@ -102,7 +102,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
     final text = await Clipboard.getData(Clipboard.kTextPlain);
     final content = text?.text;
     if (content == null || content.trim().isEmpty) {
-      widget.toast.show('剪贴板里没有文本。先复制一段内容再试。');
+      widget.toast.show('剪贴板里没有文本');
       return;
     }
     final stamp = DateTime.now();
@@ -190,8 +190,8 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         title: Text('正文还在引用它', style: Type.title(c).copyWith(fontSize: 17)),
         content: Text(
           n > 0
-              ? '任务说明里还有 $n 处引用这个附件。移除后那几处会留下失效的链接。仍要移除吗？'
-              : '任务说明里仍然引用着这个附件。移除后引用会失效。仍要移除吗？',
+              ? '说明里还有 $n 处引用它。移除后这些引用会失效。'
+              : '说明里还引用着它。移除后引用会失效。',
           style: Type.small(c).copyWith(color: c.ink2, height: 1.6),
         ),
         actions: [
@@ -268,7 +268,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
           Padding(
             padding: const EdgeInsets.only(top: Space.x2),
             child: Text(
-              '还没有附件。复制一段文本后点「存入剪贴板内容」可以放进来。',
+              '还没有附件。',
               style: Type.tiny(c).copyWith(color: c.ink4, height: 1.5),
             ),
           )

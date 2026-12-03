@@ -73,13 +73,21 @@ class Api {
 
   /* --- 项目 ----------------------------------------------------------- */
 
-  Future<List<Project>> projects() async {
+  Future<List<Project>> projects() async =>
+      projectsFrom(await projectsRaw());
+
+  /// 原始响应。给离线缓存用，理由同 [myDayRaw]：
+  /// 存服务端原样 JSON，避免为模型手写 toJson 时漏字段。
+  Future<Map<String, dynamic>> projectsRaw() async {
     final r = await client.send('GET', '/api/v1/projects');
-    return (r.asMap['items'] as List? ?? const [])
-        .whereType<Map>()
-        .map((e) => Project.fromJson(e.cast<String, dynamic>()))
-        .toList();
+    return r.asMap;
   }
+
+  static List<Project> projectsFrom(Map<String, dynamic> raw) =>
+      (raw['items'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Project.fromJson(e.cast<String, dynamic>()))
+          .toList();
 
   Future<Project> createProject(String name, {String? parentId}) async {
     final r = await client.send('POST', '/api/v1/projects', body: {
@@ -217,9 +225,18 @@ class Api {
 
   /* --- 我的一天 ------------------------------------------------------- */
 
-  Future<MyDay> myDay({String? date}) async {
+  Future<MyDay> myDay({String? date}) async =>
+      MyDay.fromJson(await myDayRaw(date: date));
+
+  /// 「我的一天」的原始响应。
+  ///
+  /// 单独暴露一份原始 map 是给离线缓存用的：缓存要存服务端原样的 JSON，
+  /// 而不是从 [MyDay] 反向序列化。反向序列化要为 20 个字段手写
+  /// toJson，漏一个的表现是「离线时该字段变成默认值」——最难查的一类
+  /// bug，而且只在断网时才出现。
+  Future<Map<String, dynamic>> myDayRaw({String? date}) async {
     final r = await client.send('GET', '/api/v1/my-day${_qs({if (date != null) 'date': date})}');
-    return MyDay.fromJson(r.asMap);
+    return r.asMap;
   }
 
   Future<MyDay> myDayPick(String taskId, {String? date}) async {
@@ -278,6 +295,27 @@ class Api {
       })}',
     );
     return CalendarWindow.fromJson(r.asMap);
+  }
+
+  /// 日历窗口的原始响应。给离线缓存用。
+  Future<Map<String, dynamic>> calendarRaw({
+    required String from,
+    required String to,
+    required String timeZone,
+    String? projectId,
+    bool includeSubprojects = false,
+  }) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/calendar${_qs({
+        'from': from,
+        'to': to,
+        'timeZone': timeZone,
+        if (projectId != null) 'projectId': projectId,
+        if (includeSubprojects) 'includeSubprojects': 'true',
+      })}',
+    );
+    return r.asMap;
   }
 
   /* --- 统计 ----------------------------------------------------------- */

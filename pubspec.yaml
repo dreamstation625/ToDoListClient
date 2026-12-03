@@ -25,11 +25,16 @@ dependencies:
 
   # 日期与数字本地化（月名、星期、数字分组）。
   intl: ^0.20.2
-
+  drift: ^2.35.4
+  sqlite3: ^3.9.2
+  path: ^1.9.1
+  path_provider: ^2.1.6
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  drift_dev: ^2.35.3
+  build_runner: ^2.17.1
 
 flutter:
   # 必须为 true：本应用的图标全部来自 Icons.*，那是 MaterialIcons 字体。

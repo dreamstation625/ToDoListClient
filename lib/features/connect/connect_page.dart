@@ -66,7 +66,7 @@ class _ConnectPageState extends State<ConnectPage> {
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 360),
           child: Text(
-            '输入自建 ToDoListCloud 的服务地址，含协议与端口。任务数据始终留在你自己的实例里。',
+            '输入服务地址，含协议与端口。',
             style: Type.bodyDim(c),
           ),
         ),
@@ -125,7 +125,7 @@ class _ConnectPageState extends State<ConnectPage> {
         ),
         const SizedBox(height: Space.x4),
         Text(
-          '支持局域网 HTTP 与公网 HTTPS。使用 HTTP 时密码以明文传输，仅建议在可信网络内使用。',
+          'HTTP 下密码为明文传输，建议只在可信网络使用。',
           style: Type.tiny(c).copyWith(color: c.ink4, height: 1.6),
         ),
       ],

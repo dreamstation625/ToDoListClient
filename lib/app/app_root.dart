@@ -35,8 +35,16 @@ class _AppRootState extends State<AppRoot> {
     // 环境会挂起，Android 上 Keystore 被系统回收后也可能卡住）。
     // 没有兜底时表现是「一直白屏、无异常」，最难排查。
     // 超时后按「没有已存会话」处理，用户最多多点一次登录。
+    // 先开缓存库再 boot：boot 里恢复会话后会立刻用缓存分区读首页，
+    // 库没就绪的话第一次冷启动（断网）会拿不到缓存。
+    // 失败不影响启动，只是退化为纯在线。
     _state
-        .boot()
+        .initCache()
+        .timeout(const Duration(seconds: 3), onTimeout: () {})
+        .catchError((Object e) {
+          debugPrint('缓存库打开失败: $e');
+        })
+        .then((_) => _state.boot())
         .timeout(const Duration(seconds: 6), onTimeout: () {
           debugPrint('启动读取超时，按首次使用处理');
         })

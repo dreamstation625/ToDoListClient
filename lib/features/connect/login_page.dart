@@ -106,8 +106,8 @@ class _LoginPageState extends State<LoginPage> {
           constraints: const BoxConstraints(maxWidth: 360),
           child: Text(
             _needsSetup
-                ? '这是实例的第一位使用者。密码至少 10 位，之后可以用它登录任何设备。'
-                : '同一个实例，电脑和手机上看到的是同一份清单。',
+                ? '实例的第一位使用者。密码至少 10 位。'
+                : '登录后，各设备看到的是同一份清单。',
             style: Type.bodyDim(c),
           ),
         ),

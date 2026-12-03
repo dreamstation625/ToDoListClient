@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../data/api.dart';
 import '../data/api_client.dart';
+import '../data/cache_db.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
 
@@ -22,9 +23,128 @@ enum SessionStage { connecting, signedOut, ready }
 /// （一个实例、一个账号、一批缓存），框架带来的抽象在这个规模上
 /// 只会让人多翻一层文件才能回答「这个值是谁改的」。
 class AppState extends ChangeNotifier {
-  AppState({LocalStore? store}) : _store = store ?? LocalStore();
+  AppState({LocalStore? store, CacheDb? cache})
+      : _store = store ?? LocalStore(),
+        _cache = cache;
 
   final LocalStore _store;
+
+  /// 离线缓存。可能为 null（库打不开时），所有调用都要容错——
+  /// 缓存不可用只是退化为纯在线，不该让应用起不来。
+  CacheDb? _cache;
+
+  /// 当前缓存分区：`实例地址|账号`。
+  ///
+  /// 文档第 4 节要求按「归一化地址与账号」隔离。未登录时为 null，
+  /// 此时不读写缓存——避免把上一个账号的数据串给下一个。
+  String? _cacheScope;
+
+  String? get cacheScope => _cacheScope;
+
+  /// 最近一次读缓存的时间，界面据此显示「离线，数据截止到几点」。
+  DateTime? _lastSyncedAt;
+  DateTime? get lastSyncedAt => _lastSyncedAt;
+
+  /// 冷启动时是否因为连不上服务而直接进入离线模式。
+  ///
+  /// 与 [showingCache] 分开：后者是「这次读的是缓存」，
+  /// 前者是「启动时就知道连不上」。设置页据此提示「当前为离线启动」。
+  bool _offlineAtBoot = false;
+  bool get offlineAtBoot => _offlineAtBoot;
+
+  /// 当前是否处于「读到的是缓存」状态。
+  bool _showingCache = false;
+  bool get showingCache => _showingCache;
+
+  /// 打开缓存库。失败时静默降级为纯在线。
+  Future<void> initCache() async {
+    if (_cache != null) return;
+    try {
+      _cache = await CacheDb.open();
+      // 顺手清掉一个月前的条目：用户可能连过很多实例，那些 scope
+      // 永远等不到 clearScope。
+      await _cache!.pruneOlderThan(const Duration(days: 30));
+    } catch (_) {
+      _cache = null;
+    }
+  }
+
+  /// 读数据，带缓存回退。
+  ///
+  /// `fetch` 同时返回「解析好的模型」与「要存进缓存的快照」。
+  /// 两件事分开返回是有意的：快照应当是**服务端原始响应**，
+  /// 而不是从模型反向序列化——后者要为每个模型手写 toJson，
+  /// 漏一个字段的表现是「断网时该字段静默变成默认值」。
+  ///
+  /// 语义刻意定成这样：
+  ///   - 联网成功 → 写缓存、清「离线」标记、返回新数据；
+  ///   - 联网失败且缓存里有 → 返回缓存并置「离线」标记，**不抛异常**；
+  ///   - 联网失败且缓存里没有 → 原样抛出，让界面显示真实原因。
+  ///
+  /// 第三条很重要：不能把「没缓存」伪装成「空列表」，否则用户会以为
+  /// 数据被删了。文档第 6 节要求「对未缓存的内容显示原因」。
+  ///
+  /// `401` 一律直接抛出，不读缓存：会话失效时必须走重新登录，
+  /// 拿旧缓存顶上去会让用户以为自己还在登录状态。
+  Future<T> cached<T>({
+    required String key,
+    required Future<({T value, Object snapshot})> Function() fetch,
+    required T Function(Object? json) decode,
+  }) async {
+    final cache = _cache;
+    final scope = _cacheScope;
+
+    try {
+      final fresh = await fetch();
+      if (cache != null && scope != null) {
+        try {
+          await cache.put(scope, key, fresh.snapshot);
+        } catch (_) {
+          // 写缓存失败不影响这次读取。
+        }
+      }
+      _showingCache = false;
+      _lastSyncedAt = DateTime.now();
+      return fresh.value;
+    } on ApiException catch (e) {
+      if (e.isUnauthorized) rethrow;
+      final hit = await _readCache(cache, scope, key, decode);
+      if (hit != null) {
+        _showingCache = true;
+        _lastSyncedAt = hit.syncedAt;
+        return hit.data;
+      }
+      rethrow;
+    } catch (_) {
+      final hit = await _readCache(cache, scope, key, decode);
+      if (hit != null) {
+        _showingCache = true;
+        _lastSyncedAt = hit.syncedAt;
+        return hit.data;
+      }
+      rethrow;
+    }
+  }
+
+  /// 读缓存并解码。解码由调用方提供——Dart 不能按类型参数运行时分派，
+  /// 所以不能在这里「猜」该怎么把 JSON 变回 T。
+  Future<({T data, DateTime? syncedAt})?> _readCache<T>(
+    CacheDb? cache,
+    String? scope,
+    String key,
+    T Function(Object? json) decode,
+  ) async {
+    if (cache == null || scope == null) return null;
+    try {
+      final hit = await cache.getWithTime(scope, key);
+      if (hit.data == null) return null;
+      return (data: decode(hit.data), syncedAt: hit.syncedAt);
+    } catch (_) {
+      // 解码失败说明缓存结构与当前模型不兼容（改过字段）。
+      // 当未命中处理，下次联网会覆盖掉。
+      return null;
+    }
+  }
 
   SessionStage _stage = SessionStage.connecting;
   SessionStage get stage => _stage;
@@ -150,6 +270,24 @@ class AppState extends ChangeNotifier {
       return true;
     } on ApiException catch (e) {
       _reachable = false;
+
+      // 连不上但本机有已存会话时，**进入离线模式而不是回连接页**。
+      //
+      // 这是「断网重启可读」这条发布底线的实现位置。原来这里无条件
+      // 清空 api 并回到 connecting，结果是断网冷启动必然掉回连接页，
+      // 本地缓存再完整也看不到。
+      //
+      // 判定条件刻意保守：只有网络层失败（status == 0）才走这条路。
+      // 401/403/404 说明地址是通的、只是这个实例不认我们，
+      // 那种情况必须回连接页让用户重新选。
+      if (e.status == 0 && restore) {
+        final offline = await _tryOfflineBoot(base);
+        if (offline) {
+          _lastError = null;
+          return true;
+        }
+      }
+
       _lastError = _describeConnectError(e, base);
       _apiClient = null;
       _api = null;
@@ -162,6 +300,39 @@ class AppState extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  /// 断网冷启动：用本地会话进主页，界面读缓存。
+  ///
+  /// 返回 false 表示没有可用会话，调用方应回连接页。
+  ///
+  /// 这里仍然建 ApiClient 并恢复 Cookie：一旦网络恢复，第一次写请求
+  /// 就能带着原会话直接成功，不需要用户重新登录。`_reachable = false`
+  /// 让界面知道当前是离线状态。
+  Future<bool> _tryOfflineBoot(BaseUrl base) async {
+    final lastUser = await _store.readLastUser(base.value);
+    if (lastUser == null) return false;
+
+    final saved = await _store.readSession(base.value, lastUser);
+    if (saved == null || saved.isEmpty) return false;
+
+    final client = ApiClient(baseUrl: base.value);
+    client.restoreSession(saved);
+    final api = Api(client);
+
+    _apiClient = client;
+    _api = api;
+    _baseUrl = base;
+    _meta = null;
+    _setup = null;
+    _account = Account(
+      username: lastUser,
+      preferences: UserPreferences.fallback,
+    );
+    _setCacheScope(base, lastUser);
+    _offlineAtBoot = true;
+    _stage = SessionStage.ready;
+    return true;
   }
 
   /// 连不上时给一句能指导下一步的话，而不是抛原始异常文本。
@@ -190,12 +361,32 @@ class AppState extends ChangeNotifier {
       // 此时不要报错——静默回到登录页，这是最常见的正常路径。
       final account = await api.me();
       _account = account;
+      _setCacheScope(base, account.username);
     } on ApiException catch (e) {
-      api.client.clearSession();
-      await _store.clearSession(base.value, lastUser);
-      if (!e.isUnauthorized) {
-        _lastError = e.message;
+      // **只有 401 才算会话失效。**
+      //
+      // 这里曾经不看状态码就清会话，后果是断网冷启动直接掉回连接页——
+      // 明明本地有完整缓存却一条也看不到，「断网重启可读」这条发布
+      // 底线就此失守。网络错误（status == 0）、5xx、超时都只说明
+      // 「现在验证不了」，不代表「会话没了」。
+      if (e.isUnauthorized) {
+        api.client.clearSession();
+        await _store.clearSession(base.value, lastUser);
+        return;
       }
+
+      // 验证不了但会话还在：按「离线可用」处理。
+      //
+      // 用本地存的上次账号名重建一个最小 Account，让界面能进主页
+      // 并读缓存。preferences 缺失时各字段回落到实例时区等默认值，
+      // 不影响浏览已同步内容。
+      _account = Account(
+        username: lastUser,
+        preferences: UserPreferences.fallback,
+      );
+      _setCacheScope(base, lastUser);
+      _offlineAtBoot = true;
+      _lastError = null;
     }
   }
 
@@ -212,6 +403,7 @@ class AppState extends ChangeNotifier {
     try {
       final account = await api.login(username, password);
       _account = account;
+      _setCacheScope(base, account.username);
       _stage = SessionStage.ready;
       await _store.saveSession(base.value, account.username, api.client.exportSession());
       await _store.saveLastUser(base.value, account.username);
@@ -287,8 +479,33 @@ class AppState extends ChangeNotifier {
       await _store.clearSession(base.value, user);
     }
     _account = null;
+    // 只把内存里的 scope 清掉，**不删磁盘缓存**：再次登录同一实例时
+    // 还能立刻用上已同步内容。切换实例时旧 scope 的数据读不到，
+    // 这已满足「退出后立即隐藏原实例数据」的要求。
+    _cacheScope = null;
+    _showingCache = false;
+    _lastSyncedAt = null;
     _stage = SessionStage.signedOut;
     bumpRevision();
+  }
+
+  /// 设缓存分区。
+  ///
+  /// 键用「归一化地址 + 账号」，与文档第 4 节的隔离要求一致。
+  /// 地址用 `base.value`（已归一化，不含尾斜杠），避免
+  /// `http://h:1` 与 `http://h:1/` 被当成两个实例。
+  void _setCacheScope(BaseUrl base, String username) {
+    _cacheScope = '${base.value}|$username';
+  }
+
+  /// 直接设缓存分区。**仅供测试**。
+  ///
+  /// 生产路径必须走 [_setCacheScope]（由 login / _attach 调用），
+  /// 因为它同时保证地址已归一化。测试里没有真实的登录流程，
+  /// 又需要验证「有 scope / 无 scope」两种行为，所以开这个口子。
+  @visibleForTesting
+  void debugSetCacheScope(String? scope) {
+    _cacheScope = scope;
   }
 
   /// 切换实例：断开当前实例，回到连接页。原实例数据不再显示。

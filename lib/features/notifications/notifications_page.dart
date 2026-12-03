@@ -279,8 +279,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
         icon: Icons.notifications_none_rounded,
         title: _onlyUnread ? '没有未读通知' : '没有通知',
         body: _onlyUnread
-            ? '所有提醒都已读过。关掉「只看未读」可以回看历史。'
-            : '任务提醒触发后会出现在这里。',
+            ? '都读过了。关掉「只看未读」可看全部。'
+            : '提醒触发后会出现在这里。',
       );
     }
 
@@ -415,13 +415,19 @@ class _NotificationRowState extends State<_NotificationRow> {
     return shortDate(isoDate(local));
   }
 
+  /// 渠道的中文名。
+  ///
+  /// 后端实际发的是 `inapp`（不是 `inbox`），曾因只映射了 `inbox`
+  /// 导致通知行上直接露出英文 `inapp`。未知值统一显示「其他渠道」，
+  /// 不再把协议字面量漏给用户——接口加新渠道时界面也不该出现英文串。
   static String _channelName(String wire) => switch (wire) {
         'email' => '邮件',
         'dingtalk' => '钉钉',
         'feishu' => '飞书',
         'webhook' => 'Webhook',
-        'inbox' => '站内',
-        _ => wire,
+        'inapp' || 'inbox' => '站内',
+        'webpush' => '浏览器推送',
+        _ => '其他渠道',
       };
 }
 

@@ -70,10 +70,20 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
       _error = null;
     });
     try {
-      final w = await widget.state.api.calendar(
-        from: _range.from,
-        to: _range.to,
-        timeZone: widget.state.timeZone,
+      // 缓存键带上窗口起止：不同周的视图是不同的数据，
+      // 用同一个键会让翻到上周时看到本周的缓存。
+      final w = await widget.state.cached<CalendarWindow>(
+        key: 'calendar:${_range.from}:${_range.to}',
+        fetch: () async {
+          final raw = await widget.state.api.calendarRaw(
+            from: _range.from,
+            to: _range.to,
+            timeZone: widget.state.timeZone,
+          );
+          return (value: CalendarWindow.fromJson(raw), snapshot: raw);
+        },
+        decode: (json) =>
+            CalendarWindow.fromJson((json as Map).cast<String, dynamic>()),
       );
       if (!mounted) return;
       setState(() {

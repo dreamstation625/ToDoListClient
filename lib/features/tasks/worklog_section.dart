@@ -128,14 +128,14 @@ class _WorkLogSectionState extends State<WorkLogSection> {
     // 不足一分钟的计时没有登记价值，而且 minutes 下限是 1。
     final minutes = (elapsed.inSeconds / 60).round();
     if (minutes < 1) {
-      widget.toast.show('不足一分钟，没有记录。');
+      widget.toast.show('不足一分钟，未记录');
       return;
     }
     await _confirmAndSubmit(
       initialMinutes: minutes,
       initialDate: isoDate(start),
       title: '计时结束',
-      hint: '计时 ${_formatDuration(elapsed)}，确认下面两项后提交。',
+      hint: '计时 ${_formatDuration(elapsed)}',
     );
   }
 
@@ -479,17 +479,17 @@ class _WorkLogDialogState extends State<_WorkLogDialog> {
     // 只校验格式，不猜用户想填哪天。日期错会让工时落到错误的一天，
     // 而且事后很难发现。
     if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date)) {
-      setState(() => _error = '日期要写成 2026-11-28 这样');
+      setState(() => _error = '日期格式应为 2026-11-28');
       return;
     }
     final total = _total;
     if (total < 1) {
-      setState(() => _error = '至少记 1 分钟');
+      setState(() => _error = '至少 1 分钟');
       return;
     }
     // 后端上限 1440。这里先拦，避免提交后才报错丢掉输入。
     if (total > 1440) {
-      setState(() => _error = '一天最多记 1440 分钟（24 小时）');
+      setState(() => _error = '一天最多 1440 分钟');
       return;
     }
     Navigator.of(context).pop((date: date, minutes: total, note: _note.text.trim()));

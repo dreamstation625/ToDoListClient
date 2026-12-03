@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
 import '../../app/toast.dart';
+import '../../data/api.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
@@ -70,7 +71,16 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
       _projectsError = null;
     });
     try {
-      final list = await widget.state.api.projects();
+      // 项目树走缓存回退：断网时仍能浏览上次同步的项目结构，
+      // 否则整个「项目」标签页会变成一片错误提示。
+      final list = await widget.state.cached<List<Project>>(
+        key: 'projects',
+        fetch: () async {
+          final raw = await widget.state.api.projectsRaw();
+          return (value: Api.projectsFrom(raw), snapshot: raw);
+        },
+        decode: (json) => Api.projectsFrom((json as Map).cast<String, dynamic>()),
+      );
       if (!mounted) return;
       setState(() {
         _projects = list;

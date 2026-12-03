@@ -60,7 +60,7 @@ class _SettingsViewState extends State<SettingsView> {
       builder: (_) => AlertDialog(
         backgroundColor: c.surface,
         title: Text('退出登录？', style: Type.title(c)),
-        content: Text('本机保存的会话会被清除，任务数据仍在实例里。', style: Type.small(c)),
+        content: Text('本机会话会被清除，任务数据仍在实例里。', style: Type.small(c)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -84,7 +84,7 @@ class _SettingsViewState extends State<SettingsView> {
         backgroundColor: c.surface,
         title: Text('切换实例？', style: Type.title(c)),
         content: Text(
-          '会退出当前实例并清空本机缓存。下次打开需要重新输入服务地址。',
+          '退出当前实例并清空本机缓存，下次需重新输入地址。',
           style: Type.small(c),
         ),
         actions: [
@@ -134,7 +134,7 @@ class _SettingsViewState extends State<SettingsView> {
         // --- 时区 ---
         _Block(
           label: '时区',
-          hint: '所有日期与提醒按这个时区解释',
+          hint: '日期与提醒按此时区',
           colors: c,
           child: Row(
             children: [
@@ -167,7 +167,7 @@ class _SettingsViewState extends State<SettingsView> {
         // --- 逾期条数 ---
         _Block(
           label: '首页逾期条数',
-          hint: '超出这个数量的从「查看全部」进入',
+          hint: '超出部分从「查看全部」进入',
           colors: c,
           child: Row(
             children: [

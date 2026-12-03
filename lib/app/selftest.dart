@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../data/api.dart';
+import '../data/cache_db.dart';
 import '../data/api_client.dart';
 import '../data/models.dart';
 
@@ -212,6 +213,29 @@ class SelfTest {
         } finally {
           final latest = await api.task(task.id);
           await api.deleteTask(task.id, version: latest.version);
+        }
+      });
+
+      await _step('cache', () async {
+        // 这一步专门验证 SQLite 原生库在这个平台上能否真正加载。
+        //
+        // 为什么必须单独一步：其余步骤都只走 Api（纯 Dart + http），
+        // 即使 sqlite3.dll 缺失也全部通过。Windows 上曾出现「dll 没被
+        // 部署过去」的问题——本地构建机永远复现不了，只能靠这一步
+        // 在目标机上真正开库、写一条、读回来。
+        //
+        // 用内存库而不是磁盘库：自检不该在目标机留下垃圾文件，
+        // 而「能否加载原生库」与库放在哪无关。
+        final db = CacheDb.memory();
+        try {
+          await db.put('selftest', 'k', {'v': 'hello'});
+          final back = await db.get('selftest', 'k');
+          _expect(back is Map && back['v'] == 'hello', '缓存读写往返失败：$back');
+          final stats = await db.stats('selftest');
+          _expect(stats.entries == 1, '条目数不对：${stats.entries}');
+          return {'entries': stats.entries, 'bytes': stats.bytes};
+        } finally {
+          await db.close();
         }
       });
 

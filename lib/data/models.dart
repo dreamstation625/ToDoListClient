@@ -753,6 +753,48 @@ class Account {
       );
 }
 
+/// 回收站里的一条任务。
+///
+/// 在 [Task] 之上补了删除信息，但**不是** Task 的子类：回收站的字段集
+/// 比 Task 窄（没有 labels、childCount、overdue 等），硬套继承会让
+/// 那些字段恒为默认值，界面误用时看不出问题。
+///
+/// 跟随父任务一起被删的子任务不单独出现在列表里，只在 [deletedByTask]
+/// 上标出它是跟着哪条父任务进来的；恢复父任务会连带恢复它们。
+class TrashedTask {
+  const TrashedTask({
+    required this.id,
+    required this.projectId,
+    required this.parentId,
+    required this.title,
+    required this.status,
+    required this.deletedAt,
+    required this.deletedByTask,
+  });
+
+  final String id;
+  final String projectId;
+  final String? parentId;
+  final String title;
+  final TaskStatus status;
+  final DateTime? deletedAt;
+
+  /// 非空表示它是跟着这条父任务一起被删的，不能单独恢复。
+  final String? deletedByTask;
+
+  bool get isChild => deletedByTask != null;
+
+  static TrashedTask fromJson(Map<String, dynamic> m) => TrashedTask(
+        id: '${m['id'] ?? ''}',
+        projectId: '${m['projectId'] ?? ''}',
+        parentId: m['parentId'] as String?,
+        title: '${m['title'] ?? ''}',
+        status: TaskStatus.parse(m['status'] as String?),
+        deletedAt: _dt(m['deletedAt']),
+        deletedByTask: m['deletedByTask'] as String?,
+      );
+}
+
 /// 一笔工时记录。
 ///
 /// 响应里的日期字段是 `logDate`，而创建/修改时请求体里叫 `date`。

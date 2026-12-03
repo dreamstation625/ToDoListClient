@@ -6,6 +6,7 @@ import '../../app/toast.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart';
+import '../trash/trash_page.dart';
 
 /// 设置。
 ///
@@ -217,6 +218,26 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ),
 
+        const SizedBox(height: Space.x6),
+        // 回收站放设置里而不是主导航：低频补救操作，日常不需要看到，
+        // 但必须可达——误删后找不到恢复入口，用户只能去服务端改库。
+        _SettingRow(
+          label: '回收站',
+          hint: '恢复误删的任务',
+          colors: c,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => Scaffold(
+                backgroundColor: c.paper,
+                body: SafeArea(
+                  bottom: false,
+                  child: TrashPage(state: widget.state, toast: widget.toast),
+                ),
+              ),
+            ),
+          ),
+        ),
+
         const SizedBox(height: Space.x7),
         Wrap(
           spacing: Space.x2,
@@ -382,6 +403,64 @@ class _InfoRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 可点的一行设置项。
+///
+/// 与 [_InfoRow] 同一套排版（左侧标签固定宽），区别是整行可点、
+/// 右侧有提示文字与箭头。做成和只读信息行一致的高度，列表看起来是
+/// 一整列而不是「两种控件拼在一起」。
+class _SettingRow extends StatefulWidget {
+  const _SettingRow({
+    required this.label,
+    required this.hint,
+    required this.colors,
+    required this.onTap,
+  });
+
+  final String label;
+  final String hint;
+  final AppColors colors;
+  final VoidCallback onTap;
+
+  @override
+  State<_SettingRow> createState() => _SettingRowState();
+}
+
+class _SettingRowState extends State<_SettingRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: Motion.hover,
+          curve: Motion.settle,
+          padding: const EdgeInsets.symmetric(vertical: Space.x2, horizontal: Space.x1),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(Radii.sm),
+            color: _hover ? c.paperSunk : Colors.transparent,
+          ),
+          child: Row(
+            children: [
+              SizedBox(width: 96, child: Text(widget.label, style: Type.tiny(c))),
+              Expanded(
+                child: Text(widget.hint, style: Type.tiny(c).copyWith(color: c.ink2)),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 16, color: c.ink4),
+            ],
+          ),
+        ),
       ),
     );
   }

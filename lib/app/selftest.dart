@@ -152,7 +152,7 @@ class SelfTest {
         final done = await api.complete(created.id);
         _expect(done.status == TaskStatus.completed, '完成后状态不对');
         final reopened = await api.reopen(created.id);
-        await api.deleteTask(created.id, version: reopened.version);
+        await _discard(api, created.id, version: reopened.version);
         return {'created': created.id, 'deleted': true};
       });
 
@@ -179,9 +179,7 @@ class SelfTest {
           _expect(after.isEmpty, '删除后列表里还有附件');
           return {'id': up.id, 'size': up.sizeBytes, 'preview': up.previewState.wire};
         } finally {
-          // 载体任务一定清掉，否则每跑一次自检就多一条垃圾。
-          final latest = await api.task(task.id);
-          await api.deleteTask(task.id, version: latest.version);
+          await _discard(api, task.id);
         }
       });
 
@@ -211,8 +209,7 @@ class SelfTest {
           _expect(!after.items.any((w) => w.id == log.id), '删除后列表里还有这笔');
           return {'id': log.id, 'date': log.logDate, 'total': list.totalMinutes};
         } finally {
-          final latest = await api.task(task.id);
-          await api.deleteTask(task.id, version: latest.version);
+          await _discard(api, task.id);
         }
       });
 
@@ -260,6 +257,21 @@ class SelfTest {
       'platform': Platform.operatingSystem,
       'dart': Platform.version,
     };
+  }
+
+  /// 丢掉自检造出来的任务：软删之后立刻彻底删。
+  ///
+  /// 只调 `deleteTask` 是软删，任务会进回收站。自检每跑一次就堆几条，
+  /// 实测跑了几十次之后回收站里积了 45 条「…可忽略」。
+  /// 自检必须自己收干净，不能指望有人手动清。
+  Future<void> _discard(Api api, String taskId, {int? version}) async {
+    try {
+      final v = version ?? (await api.task(taskId)).version;
+      await api.deleteTask(taskId, version: v);
+      await api.purgeTrashed(taskId);
+    } catch (_) {
+      // 清理失败不该让自检报错——真正的断言结果更重要。
+    }
   }
 
   Future<void> _step(String name, Future<Map<String, Object?>> Function() body) async {

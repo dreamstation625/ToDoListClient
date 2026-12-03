@@ -95,8 +95,8 @@ void main() {
     final reopened = await api!.reopen(created.id);
     expect(reopened.status, TaskStatus.notStarted);
 
-    // 清理：软删除，进回收站。
-    await api!.deleteTask(created.id, version: reopened.version);
+    // 清理：软删后彻底删，不在回收站留垃圾。
+    await _discard(api!, created.id);
   }, skip: !live);
 
   test('改期能保存，版本号自增', () async {
@@ -116,7 +116,7 @@ void main() {
       throwsA(isA<ApiException>()),
     );
 
-    await api!.deleteTask(created.id, version: patched.version);
+    await _discard(api!, created.id);
   }, skip: !live);
 
   test('日历窗口左闭右开且能解析本地日期', () async {
@@ -212,8 +212,7 @@ void main() {
       final after = await api!.attachments(task.id);
       expect(after, isEmpty, reason: '删除后列表应为空');
     } finally {
-      final latest = await api!.task(task.id);
-      await api!.deleteTask(task.id, version: latest.version);
+      await _discard(api!, task.id);
     }
   }, skip: !live);
 
@@ -262,9 +261,36 @@ void main() {
       expect(after.totalMinutes, beforeDelete - 120,
           reason: '删掉一笔 120 分钟后，合计应正好少 120');
     } finally {
-      final latest = await api!.task(task.id);
-      await api!.deleteTask(task.id, version: latest.version);
+      await _discard(api!, task.id);
     }
+  }, skip: !live);
+
+  test('回收站：删除→列出→恢复闭环', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调回收站载体，可忽略');
+    // 删掉进回收站。注意 deleteTask 是软删，进回收站。
+    await api!.deleteTask(task.id, version: task.version);
+
+    final trash = await api!.trash(limit: 200);
+    final hit = trash.items.where((t) => t.id == task.id).toList();
+    expect(hit, isNotEmpty, reason: '刚删的任务应出现在回收站');
+    expect(hit.first.deletedAt, isNotNull, reason: '回收站条目应带删除时间');
+    // 恢复不要求 version——对象已删除，版本号已因删除递增。
+    final restored = await api!.restoreTrashed(task.id);
+    expect(restored.id, task.id);
+
+    final after = await api!.trash(limit: 200);
+    expect(after.items.map((t) => t.id), isNot(contains(task.id)),
+        reason: '恢复后不该还在回收站');
+
+    // 再删一次并彻底清掉。这条用例自己管生命周期，不走通用清理——
+    // 通用清理会先读任务再软删，而任务在这里已经恢复过、又要再删，
+    // 两者叠在一起会撞出「任务不存在」。
+    final latest = await api!.task(task.id);
+    await api!.deleteTask(task.id, version: latest.version);
+    await api!.purgeTrashed(task.id);
+    final purged = await api!.trash(limit: 200);
+    expect(purged.items.map((t) => t.id), isNot(contains(task.id)));
   }, skip: !live);
 
   test('工时 minutes 越界被拒（0 与 1441）', () async {
@@ -282,8 +308,7 @@ void main() {
         throwsA(isA<ApiException>()),
       );
     } finally {
-      final latest = await api!.task(task.id);
-      await api!.deleteTask(task.id, version: latest.version);
+      await _discard(api!, task.id);
     }
   }, skip: !live);
 
@@ -305,10 +330,23 @@ void main() {
         expect(up.canPreview, isFalse);
       }
     } finally {
-      final latest = await api!.task(task.id);
-      await api!.deleteTask(task.id, version: latest.version);
+      await _discard(api!, task.id);
     }
   }, skip: !live);
+}
+
+/// 丢掉用例造出来的任务：软删之后立刻彻底删。
+///
+/// 只 `deleteTask` 是软删，任务留在回收站。联调用例跑多了会积出几十条
+/// 「…可忽略」——实测堆到 45 条，得手动清。测试必须自己收干净。
+Future<void> _discard(Api client, String taskId) async {
+  final latest = await client.task(taskId);
+  await client.deleteTask(taskId, version: latest.version);
+  try {
+    await client.purgeTrashed(taskId);
+  } catch (_) {
+    // 彻底删失败不影响断言结论。
+  }
 }
 
 List<Project> _flatten(List<Project> nodes) {

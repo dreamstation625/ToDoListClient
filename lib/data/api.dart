@@ -446,6 +446,64 @@ class Api {
     );
   }
 
+  /* --- 回收站 --------------------------------------------------------- */
+
+  /// 列出回收站。
+  ///
+  /// 与任务列表是两个端点而不是 `includeDeleted` 开关：两者可见范围、
+  /// 排序语义都不同，混在一起迟早出现「某处忘了排除已删除」。
+  Future<({List<TrashedTask> items, int total, String? nextCursor})> trash({
+    String? projectId,
+    String? search,
+    int limit = 50,
+    String? cursor,
+  }) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/trash${_qs({
+        if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+        if (search != null && search.isNotEmpty) 'search': search,
+        'limit': '$limit',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      })}',
+    );
+    final map = r.asMap;
+    return (
+      items: (map['items'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => TrashedTask.fromJson(e.cast<String, dynamic>()))
+          .toList(),
+      total: (map['total'] as num?)?.toInt() ?? 0,
+      nextCursor: map['nextCursor'] as String?,
+    );
+  }
+
+  /// 从回收站恢复。
+  ///
+  /// **不传 version**：对象处于已删除状态，前端手上那份的版本号已经
+  /// 因为删除动作递增过，再要求回传只会制造无意义的 409。
+  Future<Task> restoreTrashed(String id) async {
+    final r = await client.send('POST', '/api/v1/trash/$id/restore');
+    return Task.fromJson(r.asMap);
+  }
+
+  /// 彻底删除单条。不可撤销，子任务在同一事务内一并删除。
+  Future<void> purgeTrashed(String id) async {
+    await client.send('DELETE', '/api/v1/trash/$id');
+  }
+
+  /// 清空回收站（一批）。返回本次实际删除条数，0 表示已清空。
+  ///
+  /// 服务端一次只清一批，所以界面要循环调用直到返回 0，
+  /// 否则用户点一次「清空」看起来只删掉了一部分。
+  Future<int> purgeAllTrash({String? projectId}) async {
+    final r = await client.send(
+      'DELETE',
+      '/api/v1/trash${_qs({if (projectId != null && projectId.isNotEmpty) 'projectId': projectId})}',
+    );
+    return (r.asMap['purged'] as num?)?.toInt() ?? 0;
+  }
+
   /* --- 附件 ----------------------------------------------------------- */
 
   /// 列出任务附件。任务不存在会 404（而不是空列表）——这个区别有意义：

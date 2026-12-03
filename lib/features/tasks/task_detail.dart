@@ -8,6 +8,9 @@ import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import 'attachment_section.dart';
+import 'dependency_section.dart';
+import 'recurrence_section.dart';
+import 'reminder_section.dart';
 import 'worklog_section.dart';
 import '../connect/connect_page.dart';
 import 'task_row.dart' show priorityLabel;
@@ -498,6 +501,32 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
               isDense: true,
             ),
           ),
+          if (_server != null) ...[
+            const SizedBox(height: Space.x5),
+            DependencySection(
+              state: widget.state,
+              toast: widget.toast,
+              taskId: widget.taskId,
+            ),
+          ],
+          // 重复放在提醒之前：先定「多久重复一次」，再定「每次怎么提醒」，
+          // 顺序符合用户的思考顺序。
+          if (_server != null) ...[
+            const SizedBox(height: Space.x5),
+            RecurrenceSection(
+              state: widget.state,
+              toast: widget.toast,
+              taskId: widget.taskId,
+              projectId: _server!.projectId,
+              anchorDate: _anchorDate(_server!),
+            ),
+          ],
+          const SizedBox(height: Space.x5),
+          ReminderSection(
+            state: widget.state,
+            toast: widget.toast,
+            taskId: widget.taskId,
+          ),
           const SizedBox(height: Space.x5),
           // 附件放在「预计工时」之前：说明之后紧接「这条任务带什么料」，
           // 比排在一堆数字后面更符合阅读顺序。
@@ -564,6 +593,29 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
         ],
       ),
     );
+  }
+
+  /// 重复系列的起点。
+  ///
+  /// 优先排期开始，其次截止，都没有就用今天。用「今天」而不是空：
+  /// 空会让服务端拒绝，而用户点了「设置重复」时心里想的通常是
+  /// 「从现在开始」，不是「从某个还没定的日子开始」。
+  static String _anchorDate(Task t) {
+    final start = t.plannedStart;
+    if (start != null && start.kind == PlanKind.date && (start.date?.isNotEmpty ?? false)) {
+      return start.date!;
+    }
+    final end = t.plannedEnd;
+    if (end != null && end.kind == PlanKind.date && (end.date?.isNotEmpty ?? false)) {
+      return end.date!;
+    }
+    // 带时刻的排期取本地日期部分。
+    final at = start?.at ?? end?.at;
+    if (at != null) {
+      final dt = DateTime.tryParse(at);
+      if (dt != null) return isoDate(dt.toLocal());
+    }
+    return todayIso();
   }
 
   Widget _planRow(String key, TextEditingController date, TextEditingController time, AppColors c) {

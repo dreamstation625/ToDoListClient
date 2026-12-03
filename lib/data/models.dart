@@ -753,6 +753,478 @@ class Account {
       );
 }
 
+/// 甘特图上的一条。
+class GanttBar {
+  const GanttBar({
+    required this.id,
+    required this.projectId,
+    required this.title,
+    required this.status,
+    required this.startDate,
+    required this.endDate,
+    required this.startAt,
+    required this.endAt,
+    required this.allDay,
+    required this.unplanned,
+    required this.conflict,
+    required this.virtual,
+    required this.occurrenceKey,
+  });
+
+  final String id;
+  final String projectId;
+  final String title;
+  final TaskStatus status;
+
+  /// 日期精度时的本地日期；分钟精度时为 null。
+  final String? startDate;
+
+  /// 日期精度时的本地日期（**含这一天**，不是排他次日）。
+  final String? endDate;
+
+  /// 绝对时刻，无排期的一端为 null。
+  final DateTime? startAt;
+  final DateTime? endAt;
+
+  /// 这条任务的排期是日期精度。
+  final bool allDay;
+
+  /// 开始或完成缺一端，画不成一条完整的条。
+  final bool unplanned;
+
+  /// 与同项目其它任务重叠。
+  final bool conflict;
+
+  /// 尚未物化的重复发生。**没有 id**，必须靠它判断是预览而不是事实。
+  final bool virtual;
+
+  /// 虚拟发生的稳定标识。
+  final String? occurrenceKey;
+
+  bool get scheduled => startAt != null && endAt != null;
+
+  static GanttBar fromJson(Map<String, dynamic> m) => GanttBar(
+        id: '${m['id'] ?? ''}',
+        projectId: '${m['projectId'] ?? ''}',
+        title: '${m['title'] ?? ''}',
+        status: TaskStatus.parse(m['status'] as String?),
+        startDate: m['startDate'] as String?,
+        endDate: m['endDate'] as String?,
+        startAt: _dt(m['startAt']),
+        endAt: _dt(m['endAt']),
+        allDay: m['allDay'] == true,
+        unplanned: m['unplanned'] == true,
+        conflict: m['conflict'] == true,
+        virtual: m['virtual'] == true,
+        occurrenceKey: m['occurrenceKey'] as String?,
+      );
+}
+
+/// 甘特窗口。
+///
+/// 四组数据语义完全不同，不能混着用：
+///   - [bars]：窗口内有排期的任务，[GanttBar.conflict] 标出重叠的；
+///   - [unplanned]：缺一端排期、画不成完整条的任务；
+///   - [virtual]：尚未物化的重复发生（没有 id，拖动应「建任务」而非「改期」）；
+///   - [warnings]：前置计划完成晚于后续计划开始。
+///
+/// [warnEnabled] 关闭时 [warnings] **仍然返回**，只是界面不显示——
+/// 「不显示」和「不知道」是两件事。
+class GanttWindow {
+  const GanttWindow({
+    required this.projectId,
+    required this.from,
+    required this.to,
+    required this.bars,
+    required this.unplanned,
+    required this.virtual,
+    required this.warnings,
+    required this.warnEnabled,
+  });
+
+  final String projectId;
+  final String from;
+  final String to;
+  final List<GanttBar> bars;
+  final List<GanttBar> unplanned;
+  final List<GanttBar> virtual;
+  final List<({String predecessorId, String successorId, String reason, bool missing})> warnings;
+  final bool warnEnabled;
+
+  static GanttWindow fromJson(Map<String, dynamic> m) {
+    List<GanttBar> bars(Object? v) => (v as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => GanttBar.fromJson(e.cast<String, dynamic>()))
+        .toList();
+    return GanttWindow(
+      projectId: '${m['projectId'] ?? ''}',
+      from: '${m['from'] ?? ''}',
+      to: '${m['to'] ?? ''}',
+      bars: bars(m['bars']),
+      unplanned: bars(m['unplanned']),
+      virtual: bars(m['virtual']),
+      warnings: (m['warnings'] as List? ?? const []).whereType<Map>().map((e) {
+        final w = e.cast<String, dynamic>();
+        return (
+          predecessorId: '${w['predecessorId'] ?? ''}',
+          successorId: '${w['successorId'] ?? ''}',
+          reason: '${w['reason'] ?? ''}',
+          missing: w['missing'] == true,
+        );
+      }).toList(),
+      warnEnabled: m['warnEnabled'] != false,
+    );
+  }
+}
+
+/// 依赖图上的一个邻接任务。
+class DependencyNode {
+  const DependencyNode({
+    required this.id,
+    required this.title,
+    required this.status,
+    required this.projectId,
+  });
+
+  final String id;
+  final String title;
+  final TaskStatus status;
+  final String projectId;
+
+  bool get open => status == TaskStatus.notStarted || status == TaskStatus.inProgress;
+
+  static DependencyNode fromJson(Map<String, dynamic> m) => DependencyNode(
+        id: '${m['id'] ?? ''}',
+        title: '${m['title'] ?? ''}',
+        status: TaskStatus.parse(m['status'] as String?),
+        projectId: '${m['projectId'] ?? ''}',
+      );
+}
+
+/// 任务两侧的依赖。
+///
+/// [predecessors] 是「我被人挡着」，[successors] 是「我挡着别人」——
+/// 两个方向必须分开，混成一个列表后界面就分不清该显示「等待」还是「阻塞」。
+class TaskDependencies {
+  const TaskDependencies({
+    required this.predecessors,
+    required this.successors,
+    required this.blocked,
+    required this.blocking,
+  });
+
+  final List<DependencyNode> predecessors;
+  final List<DependencyNode> successors;
+
+  /// 还有未完成（且未取消）的前置，当前任务不能开工。
+  final bool blocked;
+
+  /// 当前任务还没完成，挡着后续任务。
+  final bool blocking;
+
+  static TaskDependencies fromJson(Map<String, dynamic> m) => TaskDependencies(
+        predecessors: (m['predecessors'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => DependencyNode.fromJson(e.cast<String, dynamic>()))
+            .toList(),
+        successors: (m['successors'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => DependencyNode.fromJson(e.cast<String, dynamic>()))
+            .toList(),
+        blocked: m['blocked'] == true,
+        blocking: m['blocking'] == true,
+      );
+}
+
+/// 一条排期冲突。
+class ScheduleConflict {
+  const ScheduleConflict({
+    required this.taskId,
+    required this.title,
+    required this.start,
+    required this.end,
+    required this.reason,
+  });
+
+  final String taskId;
+  final String title;
+
+  /// 冲突区间，UTC；[end] 排他。
+  final DateTime? start;
+  final DateTime? end;
+
+  /// 可读原因，直接展示。
+  final String reason;
+
+  static ScheduleConflict fromJson(Map<String, dynamic> m) => ScheduleConflict(
+        taskId: '${m['taskId'] ?? ''}',
+        title: '${m['title'] ?? ''}',
+        start: _dt(m['start']),
+        end: _dt(m['end']),
+        reason: '${m['reason'] ?? ''}',
+      );
+}
+
+/// 排期冲突检查结果。
+class ConflictResult {
+  const ConflictResult({
+    required this.conflicts,
+    required this.unscheduled,
+    required this.warnEnabled,
+    required this.conflictReason,
+  });
+
+  final List<ScheduleConflict> conflicts;
+
+  /// 为真表示**判断不了**而不是「没有冲突」——任务缺了开始或完成的一端。
+  /// 界面上这必须是两句不同的话，不能合并成「无冲突」。
+  final bool unscheduled;
+
+  /// 个人偏好里甘特冲突提示的开关，只影响显示，不影响检测。
+  final bool warnEnabled;
+
+  /// unscheduled 为真时解释原因。
+  final String conflictReason;
+
+  static ConflictResult fromJson(Map<String, dynamic> m) => ConflictResult(
+        conflicts: (m['conflicts'] as List? ?? const [])
+            .whereType<Map>()
+            .map((e) => ScheduleConflict.fromJson(e.cast<String, dynamic>()))
+            .toList(),
+        unscheduled: m['unscheduled'] == true,
+        warnEnabled: m['warnEnabled'] != false,
+        conflictReason: '${m['conflictReason'] ?? ''}',
+      );
+}
+
+/// 重复规则的类型。
+enum RecurrenceKind {
+  daily('daily', '每天'),
+  weekly('weekly', '每周'),
+  monthly('monthly', '每月'),
+  yearly('yearly', '每年'),
+  monthlyLastWeekday('monthly_last_weekday', '每月最后一个工作日'),
+  afterCompletion('after_completion', '完成后');
+
+  const RecurrenceKind(this.wire, this.label);
+
+  final String wire;
+  final String label;
+
+  static RecurrenceKind parse(String? v) => switch (v) {
+        'daily' => RecurrenceKind.daily,
+        'weekly' => RecurrenceKind.weekly,
+        'monthly' => RecurrenceKind.monthly,
+        'yearly' => RecurrenceKind.yearly,
+        'monthly_last_weekday' => RecurrenceKind.monthlyLastWeekday,
+        _ => RecurrenceKind.afterCompletion,
+      };
+}
+
+/// 重复规则。
+///
+/// 存成原始 map 而不是逐字段展开：字段集随 [kind] 变化（weekly 要
+/// weekdays、yearly 要 month），逐字段展开会造出一堆「这个 kind 下
+/// 无意义但恒为 null」的字段。规则对象可以直接回传给服务端
+/// （请求与响应同形），所以保留 map 也省一次转换。
+class RecurrenceRule {
+  const RecurrenceRule(this.raw);
+
+  final Map<String, dynamic> raw;
+
+  RecurrenceKind get kind => RecurrenceKind.parse(raw['kind'] as String?);
+  int get interval => (raw['interval'] as num?)?.toInt() ?? 1;
+  List<int> get weekdays =>
+      (raw['weekdays'] as List?)?.map((e) => (e as num).toInt()).toList() ?? const [];
+  int? get dayOfMonth => (raw['dayOfMonth'] as num?)?.toInt();
+  int? get month => (raw['month'] as num?)?.toInt();
+  String? get until => raw['until'] as String?;
+  int? get count => (raw['count'] as num?)?.toInt();
+
+  static RecurrenceRule fromJson(Object? v) =>
+      RecurrenceRule(v is Map ? v.cast<String, dynamic>() : const {});
+
+  /// 人读的规则描述。界面里要能一眼看懂「每两周的周一三五」。
+  String describe() {
+    final n = interval;
+    return switch (kind) {
+      RecurrenceKind.daily => n == 1 ? '每天' : '每 $n 天',
+      RecurrenceKind.weekly =>
+        n == 1 ? '每周${_weekdayText()}' : '每 $n 周${_weekdayText()}',
+      RecurrenceKind.monthly => n == 1 ? '每月 ${dayOfMonth ?? 1} 日' : '每 $n 个月 ${dayOfMonth ?? 1} 日',
+      RecurrenceKind.yearly => '每年 ${month ?? 1} 月 ${dayOfMonth ?? 1} 日',
+      RecurrenceKind.monthlyLastWeekday => '每月最后一个工作日',
+      RecurrenceKind.afterCompletion => '完成后 ${n == 1 ? '' : '$n '}'
+          '${raw['unit'] == 'hour' ? '小时' : '天'}',
+    };
+  }
+
+  String _weekdayText() {
+    const names = ['一', '二', '三', '四', '五', '六', '日'];
+    final days = weekdays.where((d) => d >= 1 && d <= 7).toList()..sort();
+    if (days.isEmpty) return '';
+    return days.map((d) => '周${names[d - 1]}').join('、');
+  }
+}
+
+/// 一条重复系列。
+class RecurrenceSeries {
+  const RecurrenceSeries({
+    required this.id,
+    required this.resourceId,
+    required this.projectId,
+    required this.rule,
+    required this.timeZone,
+    required this.anchorAt,
+    required this.state,
+    required this.nextRunAt,
+    required this.untilAt,
+  });
+
+  final String id;
+
+  /// 模板任务或日程。
+  final String resourceId;
+
+  /// 与模板分开存：改了模板所在项目，已生成的实例不该搬家。
+  final String? projectId;
+
+  final RecurrenceRule rule;
+  final String timeZone;
+
+  /// 起点。库里一律存 RFC 3339。
+  final String anchorAt;
+
+  /// active / paused。
+  final String state;
+
+  final DateTime? nextRunAt;
+  final DateTime? untilAt;
+
+  bool get paused => state == 'paused';
+
+  static RecurrenceSeries fromJson(Map<String, dynamic> m) => RecurrenceSeries(
+        id: '${m['id'] ?? ''}',
+        resourceId: '${m['resourceId'] ?? ''}',
+        projectId: m['projectId'] as String?,
+        rule: RecurrenceRule.fromJson(m['rule']),
+        timeZone: '${m['timeZone'] ?? 'Asia/Shanghai'}',
+        anchorAt: '${m['anchorAt'] ?? ''}',
+        state: '${m['state'] ?? 'active'}',
+        nextRunAt: _dt(m['nextRunAt']),
+        untilAt: _dt(m['untilAt']),
+      );
+}
+
+/// 一次「将要发生」或「已经发生」。
+class RecurrenceOccurrence {
+  const RecurrenceOccurrence({
+    required this.occurrenceKey,
+    required this.plannedAt,
+    required this.plannedDate,
+    required this.resourceId,
+  });
+
+  /// 稳定标识，用于去重。一经生成不再变化，即使用户改期也不改。
+  final String occurrenceKey;
+
+  final DateTime? plannedAt;
+
+  /// 系列时区下的本地日期，**由服务端算好**。
+  ///
+  /// 不让客户端拿 plannedAt 自己换算：锚点是「周三 00:00 Asia/Shanghai」，
+  /// 它的 UTC 时刻是「周二 16:00Z」，任何一处漏了时区都会把这一天显示成
+  /// 前一天，而且只在非 UTC 时区才复现。
+  final String plannedDate;
+
+  /// 物化出来的任务或日程；null 表示还没生成。
+  final String? resourceId;
+
+  static RecurrenceOccurrence fromJson(Map<String, dynamic> m) => RecurrenceOccurrence(
+        occurrenceKey: '${m['occurrenceKey'] ?? ''}',
+        plannedAt: _dt(m['plannedAt']),
+        plannedDate: '${m['plannedDate'] ?? ''}',
+        resourceId: m['resourceId'] as String?,
+      );
+}
+
+/// 提醒的触发方式。
+enum TriggerKind {
+  beforeStart('before_start', '开始前'),
+  beforeEnd('before_end', '截止前'),
+  atTime('at_time', '指定时刻');
+
+  const TriggerKind(this.wire, this.label);
+
+  final String wire;
+  final String label;
+
+  static TriggerKind parse(String? v) => switch (v) {
+        'before_start' => TriggerKind.beforeStart,
+        'before_end' => TriggerKind.beforeEnd,
+        _ => TriggerKind.atTime,
+      };
+}
+
+/// 一条提醒规则，附带「会不会响」的派生信息。
+///
+/// [nextFireAt] 与 [skipReason] 互斥，后者非空**不是错误**——它是
+/// 「有规则但不会响」的正常状态（任务还没排期、规则被停用）。
+/// 界面必须显示出来，否则用户设了提醒却永远收不到，也查不出原因。
+class Reminder {
+  const Reminder({
+    required this.id,
+    required this.triggerKind,
+    required this.offsetMinutes,
+    required this.atLocal,
+    required this.channels,
+    required this.enabled,
+    required this.version,
+    required this.nextFireAt,
+    required this.skipReason,
+  });
+
+  final String id;
+  final TriggerKind triggerKind;
+
+  /// 提前量，仅 before_* 使用。0 是合法值（正好在那一刻）。
+  final int? offsetMinutes;
+
+  /// 一列两种含义：`at_time` 时是绝对时刻（RFC 3339）；
+  /// `before_*` 时是日期精度排期的本地提醒时刻（HH:MM）。
+  final String? atLocal;
+
+  /// 保序：用户勾选的顺序就是他的优先级。
+  final List<String> channels;
+
+  final bool enabled;
+  final int version;
+
+  /// 下一次触发的绝对时刻（UTC）。与 [skipReason] 互斥。
+  final DateTime? nextFireAt;
+
+  /// 算不出触发时刻的原因；非空表示这条提醒不会响。
+  final String? skipReason;
+
+  bool get willFire => nextFireAt != null && skipReason == null;
+
+  static Reminder fromJson(Map<String, dynamic> m) {
+    final rule = (m['rule'] as Map?)?.cast<String, dynamic>() ?? m;
+    final fire = (m['fire'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return Reminder(
+      id: '${rule['id'] ?? ''}',
+      triggerKind: TriggerKind.parse(rule['triggerKind'] as String?),
+      offsetMinutes: (rule['offsetMinutes'] as num?)?.toInt(),
+      atLocal: rule['atLocal'] as String?,
+      channels: (rule['channels'] as List?)?.map((e) => '$e').toList() ?? const [],
+      enabled: rule['enabled'] != false,
+      version: (rule['version'] as num?)?.toInt() ?? 0,
+      nextFireAt: _dt(fire['nextFireAt']),
+      skipReason: fire['skipReason'] as String?,
+    );
+  }
+}
+
 /// 回收站里的一条任务。
 ///
 /// 在 [Task] 之上补了删除信息，但**不是** Task 的子类：回收站的字段集

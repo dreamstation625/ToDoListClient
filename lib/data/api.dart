@@ -446,6 +446,262 @@ class Api {
     );
   }
 
+  /* --- 甘特图 --------------------------------------------------------- */
+
+  /// 甘特窗口。窗口左闭右开 `[from, to)`。
+  ///
+  /// 不分页：一个屏幕能显示的任务有限，翻页会让「整个项目的全貌」失去意义。
+  Future<GanttWindow> gantt({
+    required String projectId,
+    required String from,
+    required String to,
+    required String timeZone,
+    bool includeSubprojects = false,
+  }) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/gantt${_qs({
+        'projectId': projectId,
+        'from': from,
+        'to': to,
+        'timeZone': timeZone,
+        if (includeSubprojects) 'includeSubprojects': 'true',
+      })}',
+    );
+    return GanttWindow.fromJson(r.asMap);
+  }
+
+  Future<Map<String, dynamic>> ganttRaw({
+    required String projectId,
+    required String from,
+    required String to,
+    required String timeZone,
+    bool includeSubprojects = false,
+  }) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/gantt${_qs({
+        'projectId': projectId,
+        'from': from,
+        'to': to,
+        'timeZone': timeZone,
+        if (includeSubprojects) 'includeSubprojects': 'true',
+      })}',
+    );
+    return r.asMap;
+  }
+
+  /* --- 依赖与冲突 ----------------------------------------------------- */
+
+  /// 查询任务两侧的依赖。
+  Future<TaskDependencies> dependencies(String taskId) async {
+    final r = await client.send('GET', '/api/v1/tasks/$taskId/dependencies');
+    return TaskDependencies.fromJson(r.asMap);
+  }
+
+  /// 建立依赖：前置完成 → 后续开始。
+  ///
+  /// 只传 `predecessorId`，后续默认是路径任务。这样在任务 B 的详情页里
+  /// 挑前置时不必重复 B 的编号。
+  ///
+  /// 自指、重复边、成环都会被服务端拒绝（400 / 409）。成环会让整条链
+  /// 永远无法开工，必须在这里挡住。
+  Future<void> addDependency({
+    required String taskId,
+    required String predecessorId,
+  }) async {
+    await client.send('POST', '/api/v1/tasks/$taskId/dependencies', body: {
+      'predecessorId': predecessorId,
+    });
+  }
+
+  /// 删除依赖。前置放查询参数（一条边有两个端点，路径只能承载一个）。
+  /// 删除不存在的边是幂等的，同样返回 204。
+  Future<void> removeDependency({
+    required String taskId,
+    required String predecessorId,
+  }) async {
+    await client.send(
+      'DELETE',
+      '/api/v1/tasks/$taskId/dependencies${_qs({'predecessorId': predecessorId})}',
+    );
+  }
+
+  /// 排期冲突检查。
+  Future<ConflictResult> conflicts(String taskId) async {
+    final r = await client.send('GET', '/api/v1/tasks/$taskId/conflicts');
+    return ConflictResult.fromJson(r.asMap);
+  }
+
+  /* --- 重复任务 ------------------------------------------------------- */
+
+  /// 列出重复系列。可按资源过滤。
+  Future<List<RecurrenceSeries>> recurrenceSeries({
+    String? resourceType,
+    String? resourceId,
+  }) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/recurrence-series${_qs({
+        if (resourceType != null && resourceType.isNotEmpty) 'resourceType': resourceType,
+        if (resourceId != null && resourceId.isNotEmpty) 'resourceId': resourceId,
+      })}',
+    );
+    return (r.asMap['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => RecurrenceSeries.fromJson(e.cast<String, dynamic>()))
+        .toList();
+  }
+
+  /// 为任务建立重复系列。
+  ///
+  /// `rule` 传 map（请求与响应同形，读出来改一个字段再写回不用转换）。
+  /// `allDay` 必须显式传：光看规则推不出实例该用「周三一整天」还是
+  /// 「周三 09:00」，而精度决定生成的计划值是日期还是时刻。
+  Future<RecurrenceSeries> createRecurrence({
+    required String taskId,
+    required Map<String, dynamic> rule,
+    required String anchorAt,
+    required String timeZone,
+    String? projectId,
+    bool? allDay,
+  }) async {
+    final r = await client.send('POST', '/api/v1/recurrence-series', body: {
+      'resourceType': 'task',
+      'resourceId': taskId,
+      if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+      'rule': rule,
+      'timeZone': timeZone,
+      'anchorAt': anchorAt,
+      if (allDay != null) 'allDay': allDay,
+    });
+    return RecurrenceSeries.fromJson(r.asMap);
+  }
+
+  /// 预览将要发生的时刻，不落库。
+  ///
+  /// 返回 `completionBased` 为真时 `occurrences` 必然为空——完成后重复
+  /// 没有未来。界面要提示「完成后自动生成下一次」，而不是画一条空时间轴：
+  /// 空数组本身会被误读成「没有安排」。
+  Future<({List<RecurrenceOccurrence> occurrences, bool completionBased})> previewRecurrence({
+    required Map<String, dynamic> rule,
+    required String anchorAt,
+    required String timeZone,
+    required bool allDay,
+    String? from,
+    String? to,
+    int limit = 20,
+  }) async {
+    final r = await client.send('POST', '/api/v1/recurrence-series/preview', body: {
+      'rule': rule,
+      'anchorAt': anchorAt,
+      'timeZone': timeZone,
+      // 从库里读出的系列必须显式传 allDay：anchorAt 在库里一律是 RFC 3339，
+      // 靠格式推断会把日期精度的系列判成分钟精度。
+      'allDay': allDay,
+      if (from != null) 'from': from,
+      if (to != null) 'to': to,
+      'limit': limit,
+    });
+    final map = r.asMap;
+    return (
+      occurrences: (map['occurrences'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => RecurrenceOccurrence.fromJson(e.cast<String, dynamic>()))
+          .toList(),
+      completionBased: map['completionBased'] == true,
+    );
+  }
+
+  Future<List<RecurrenceOccurrence>> occurrences(String seriesId) async {
+    final r = await client.send('GET', '/api/v1/recurrence-series/$seriesId/occurrences');
+    return (r.asMap['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => RecurrenceOccurrence.fromJson(e.cast<String, dynamic>()))
+        .toList();
+  }
+
+  Future<RecurrenceSeries> pauseRecurrence(String id) async {
+    final r = await client.send('POST', '/api/v1/recurrence-series/$id/pause');
+    return RecurrenceSeries.fromJson(r.asMap);
+  }
+
+  Future<RecurrenceSeries> resumeRecurrence(String id) async {
+    final r = await client.send('POST', '/api/v1/recurrence-series/$id/resume');
+    return RecurrenceSeries.fromJson(r.asMap);
+  }
+
+  // 注意：**服务端没有「删除系列」端点**（只有 GET / pause / resume）。
+  //
+  // 实测 DELETE /recurrence-series/{id} 返回 405，后端路由表里也确实只有
+  // 六个（list / create / preview / get / pause / resume）。
+  // 所以「取消重复」目前只能用暂停代替——界面上不提供删除，避免做出
+  // 一个点了必然失败的按钮。这属于服务端能力缺口，已记入开发文档台账。
+
+  /* --- 提醒 ----------------------------------------------------------- */
+
+  /// 列出任务的提醒规则。
+  ///
+  /// 每条都带 `fire`：`nextFireAt` 有值表示会响，`skipReason` 非空表示
+  /// **有规则但不会响**。后者必须让用户看见，否则设了提醒收不到也查不出原因。
+  Future<List<Reminder>> reminders(String taskId) async {
+    final r = await client.send('GET', '/api/v1/tasks/$taskId/reminders');
+    return (r.asMap['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Reminder.fromJson(e.cast<String, dynamic>()))
+        .toList();
+  }
+
+  /// 新建提醒。
+  Future<Reminder> createReminder(
+    String taskId, {
+    required TriggerKind triggerKind,
+    required List<String> channels,
+    int? offsetMinutes,
+    String? atLocal,
+    bool enabled = true,
+  }) async {
+    final r = await client.send('POST', '/api/v1/tasks/$taskId/reminders', body: {
+      'triggerKind': triggerKind.wire,
+      'channels': channels,
+      if (offsetMinutes != null) 'offsetMinutes': offsetMinutes,
+      if (atLocal != null && atLocal.isNotEmpty) 'atLocal': atLocal,
+      'enabled': enabled,
+    });
+    return Reminder.fromJson(r.asMap);
+  }
+
+  /// 修改提醒。
+  ///
+  /// **完整替换语义**：`triggerKind` 与 `channels` 必须给全。这几项互相
+  /// 约束（切到 `at_time` 时 `offsetMinutes` 会被清掉），部分更新会造出
+  /// 「用户以为保留了旧提前量、实际已被清空」的状态。
+  Future<Reminder> patchReminder(
+    String id, {
+    required TriggerKind triggerKind,
+    required List<String> channels,
+    required int version,
+    int? offsetMinutes,
+    String? atLocal,
+    bool enabled = true,
+  }) async {
+    final r = await client.send('PATCH', '/api/v1/reminders/$id', body: {
+      'triggerKind': triggerKind.wire,
+      'channels': channels,
+      'version': version,
+      'enabled': enabled,
+      if (offsetMinutes != null) 'offsetMinutes': offsetMinutes,
+      if (atLocal != null && atLocal.isNotEmpty) 'atLocal': atLocal,
+    });
+    return Reminder.fromJson(r.asMap);
+  }
+
+  /// 删除提醒。`version` 走查询参数（与工时的删除一致：
+  /// DELETE 带正文在部分代理与 fetch 实现里会被丢弃）。
+  Future<void> deleteReminder(String id, {required int version}) async {
+    await client.send('DELETE', '/api/v1/reminders/$id?version=$version');
+  }
+
   /* --- 回收站 --------------------------------------------------------- */
 
   /// 列出回收站。

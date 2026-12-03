@@ -265,6 +265,203 @@ void main() {
     }
   }, skip: !live);
 
+  test('甘特：窗口可读，四组数据分开，虚拟条没有 id', () async {
+    if (!live) return;
+    final projects = await api!.projects();
+    final flat = _flatten(projects);
+    final inbox = flat.firstWhere((p) => p.isInbox, orElse: () => flat.first);
+
+    final w = await api!.gantt(
+      projectId: inbox.id,
+      from: '2026-11-25',
+      to: '2026-12-31',
+      timeZone: 'Asia/Shanghai',
+    );
+    expect(w.from, isNotEmpty);
+    expect(w.to, isNotEmpty);
+
+    // 有排期的条必须能定位：日期精度要有 startDate，分钟精度要有 startAt。
+    // 两者都没有的话界面画不出来。
+    for (final b in w.bars) {
+      final locatable = (b.startDate?.isNotEmpty ?? false) || b.startAt != null;
+      expect(locatable, isTrue, reason: '任务「${b.title}」没有可定位的起点');
+    }
+
+    // 虚拟发生**没有 id**——界面靠这一点决定「点它不能进详情」。
+    for (final v in w.virtual) {
+      expect(v.virtual, isTrue);
+      expect(v.occurrenceKey, isNotNull);
+      expect(v.id, isEmpty, reason: '虚拟发生不该有 id，否则会被当成真任务');
+    }
+
+    // unplanned 是「缺一端」，不该混进 bars。
+    for (final u in w.unplanned) {
+      expect(u.unplanned, isTrue);
+    }
+  }, skip: !live);
+
+  test('依赖：建立→双向可见→成环被拒→删除', () async {
+    if (!live) return;
+    final a = await api!.createTask(title: '联调依赖A，可忽略');
+    final b = await api!.createTask(title: '联调依赖B，可忽略');
+    try {
+      // A → B：A 完成前 B 不能开工。
+      await api!.addDependency(taskId: b.id, predecessorId: a.id);
+
+      final bDeps = await api!.dependencies(b.id);
+      expect(bDeps.predecessors.map((n) => n.id), contains(a.id));
+      expect(bDeps.blocked, isTrue, reason: 'A 未完成，B 应被挡住');
+
+      // 两个方向必须分别可见。
+      final aDeps = await api!.dependencies(a.id);
+      expect(aDeps.successors.map((n) => n.id), contains(b.id));
+      expect(aDeps.blocking, isTrue);
+
+      // 反向再加一条会成环，必须当场拒绝——留到点「开工」才发现就晚了。
+      await expectLater(
+        api!.addDependency(taskId: a.id, predecessorId: b.id),
+        throwsA(isA<ApiException>()),
+      );
+
+      await api!.removeDependency(taskId: b.id, predecessorId: a.id);
+      final after = await api!.dependencies(b.id);
+      expect(after.predecessors.map((n) => n.id), isNot(contains(a.id)));
+      expect(after.blocked, isFalse);
+    } finally {
+      await _discard(api!, a.id);
+      await _discard(api!, b.id);
+    }
+  }, skip: !live);
+
+  test('冲突：unscheduled 是「判断不了」而非「没冲突」', () async {
+    if (!live) return;
+    // 没有排期的任务：冲突检查无从下手，unscheduled 应为真。
+    final t = await api!.createTask(title: '联调冲突载体，可忽略');
+    try {
+      final r = await api!.conflicts(t.id);
+      expect(r.unscheduled, isTrue,
+          reason: '没有排期时 unscheduled 应为真，表示判断不了');
+      expect(r.conflicts, isEmpty);
+    } finally {
+      await _discard(api!, t.id);
+    }
+  }, skip: !live);
+
+  test('重复：预览、创建、发生列表、暂停恢复、删除', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调重复载体，可忽略');
+    try {
+      // 预览「每月最后一个工作日」——这类规则客户端自己推几乎必然出错，
+      // 必须由服务端算。顺带验证 plannedDate 由服务端给（不是前端换算）。
+      final preview = await api!.previewRecurrence(
+        rule: const {'kind': 'monthly_last_weekday'},
+        anchorAt: '2026-12-31',
+        timeZone: 'Asia/Shanghai',
+        allDay: true,
+        from: '2026-12-01',
+        to: '2027-03-31',
+        limit: 10,
+      );
+      expect(preview.completionBased, isFalse);
+      expect(preview.occurrences, isNotEmpty, reason: '月末工作日规则应有未来发生');
+      for (final o in preview.occurrences) {
+        expect(o.occurrenceKey, isNotEmpty);
+        expect(o.plannedDate, isNotEmpty, reason: 'plannedDate 应由服务端给出');
+        // 一定是工作日（周一至周五）。这是这条规则的定义，也是
+        // 「客户端自己算会算错」的地方。
+        final d = DateTime.parse(o.plannedDate);
+        expect(d.weekday, lessThanOrEqualTo(5),
+            reason: '${o.plannedDate} 不是工作日，月末工作日规则算错了');
+      }
+
+      // 完成后重复没有未来，应返回空 + completionBased=true。
+      final ac = await api!.previewRecurrence(
+        rule: const {'kind': 'after_completion', 'interval': 3, 'unit': 'day'},
+        anchorAt: '2026-12-01',
+        timeZone: 'Asia/Shanghai',
+        allDay: true,
+      );
+      expect(ac.completionBased, isTrue);
+      expect(ac.occurrences, isEmpty, reason: '完成后重复没有可预览的未来');
+
+      final series = await api!.createRecurrence(
+        taskId: task.id,
+        rule: const {'kind': 'weekly', 'interval': 2, 'weekdays': [1, 3, 5]},
+        anchorAt: '2026-12-01',
+        timeZone: 'Asia/Shanghai',
+        projectId: task.projectId,
+        allDay: true,
+      );
+      expect(series.id, isNotEmpty);
+      expect(series.rule.kind, RecurrenceKind.weekly);
+      expect(series.rule.weekdays, containsAll([1, 3, 5]));
+      expect(series.paused, isFalse);
+
+      final listed = await api!.recurrenceSeries(resourceType: 'task', resourceId: task.id);
+      expect(listed.map((x) => x.id), contains(series.id));
+
+      final paused = await api!.pauseRecurrence(series.id);
+      expect(paused.paused, isTrue);
+      final resumed = await api!.resumeRecurrence(series.id);
+      expect(resumed.paused, isFalse);
+
+      final occ = await api!.occurrences(series.id);
+      expect(occ, isNotEmpty, reason: '第一次发生应已记录');
+
+      // 服务端没有删除系列的端点（DELETE 返回 405），所以只能验到
+      // 「暂停后能恢复」。取消重复是服务端的能力缺口，已记入文档。
+    } finally {
+      await _discard(api!, task.id);
+    }
+  }, skip: !live);
+
+  test('提醒：创建→列表→改→删，且 skipReason 与 nextFireAt 互斥', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调提醒载体，可忽略');
+    try {
+      // 这条任务没有排期，所以 before_start 必然算不出触发时刻——
+      // 这正是「有规则但不会响」的场景，是界面最容易被漏掉的状态。
+      final r = await api!.createReminder(
+        task.id,
+        triggerKind: TriggerKind.beforeStart,
+        channels: const ['inapp'],
+        offsetMinutes: 30,
+      );
+      expect(r.id, isNotEmpty);
+      expect(r.triggerKind, TriggerKind.beforeStart);
+      expect(r.channels, contains('inapp'));
+
+      final list = await api!.reminders(task.id);
+      expect(list.map((x) => x.id), contains(r.id));
+
+      // 互斥断言：要么有 nextFireAt，要么有 skipReason，不该都有或都没有。
+      for (final item in list) {
+        final hasFire = item.nextFireAt != null;
+        final hasSkip = item.skipReason != null && item.skipReason!.isNotEmpty;
+        expect(hasFire != hasSkip, isTrue,
+            reason: 'nextFireAt 与 skipReason 应互斥，实际 fire=$hasFire skip=$hasSkip');
+      }
+
+      // 改成绝对时刻：这条一定能算出触发时间。
+      final patched = await api!.patchReminder(
+        r.id,
+        triggerKind: TriggerKind.atTime,
+        channels: const ['inapp'],
+        version: r.version,
+        atLocal: '2027-01-01T09:00:00+08:00',
+      );
+      expect(patched.triggerKind, TriggerKind.atTime);
+      expect(patched.nextFireAt, isNotNull,
+          reason: '绝对时刻的提醒应能算出触发时间');
+
+      await api!.deleteReminder(patched.id, version: patched.version);
+      final after = await api!.reminders(task.id);
+      expect(after.map((x) => x.id), isNot(contains(r.id)));
+    } finally {
+      await _discard(api!, task.id);
+    }
+  }, skip: !live);
+
   test('回收站：删除→列出→恢复闭环', () async {
     if (!live) return;
     final task = await api!.createTask(title: '联调回收站载体，可忽略');

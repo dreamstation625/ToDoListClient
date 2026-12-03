@@ -8,6 +8,7 @@ import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart';
+import '../gantt/gantt_view.dart';
 import '../tasks/quick_add.dart';
 import '../tasks/task_detail.dart';
 import '../tasks/task_row.dart';
@@ -44,6 +45,9 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
   bool _loadingTasks = false;
   String? _tasksError;
   String? _pendingId;
+  /// 项目内视图：列表 / 甘特。
+  bool _showGantt = false;
+
   final Set<TaskStatus> _statusFilter = {};
   String _sort = '';
   bool _descending = false;
@@ -284,6 +288,40 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
     final project = _findProject(_projects, widget.projectId!);
     final name = project?.name ?? '项目';
 
+    // 甘特是项目级视图：它按 projectId 取窗口，没有「全局甘特」。
+    if (_showGantt) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(pad, Space.x6, pad, 0),
+            child: Row(
+              children: [
+                if (width < 1100)
+                  Padding(
+                    padding: const EdgeInsets.only(right: Space.x2),
+                    child: _BackButton(onTap: () => widget.onSelectProject(null)),
+                  ),
+                Expanded(child: Text(name, style: Type.displayMedium(c))),
+                _ViewToggle(
+                  gantt: true,
+                  onToggle: () => setState(() => _showGantt = false),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: Space.x2),
+          Expanded(
+            child: GanttView(
+              state: widget.state,
+              toast: widget.toast,
+              projectId: widget.projectId!,
+            ),
+          ),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -315,7 +353,15 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
                 ],
               ),
               const SizedBox(height: Space.x5),
-              _filterBar(c),
+              Row(
+                children: [
+                  Expanded(child: _filterBar(c)),
+                  _ViewToggle(
+                    gantt: false,
+                    onToggle: () => setState(() => _showGantt = true),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -666,6 +712,46 @@ class _SortMenu extends StatelessWidget {
               size: 12,
               color: c.ink4,
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 列表 / 甘特的切换。
+///
+/// 做成两个小胶囊而不是 TabBar：这里只有两个选项，TabBar 会带一条
+/// 贯穿整行的下划线，视觉上比内容还重。
+class _ViewToggle extends StatelessWidget {
+  const _ViewToggle({required this.gantt, required this.onToggle});
+
+  /// 当前是否在甘特视图。
+  final bool gantt;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return GestureDetector(
+      onTap: onToggle,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: Space.x3, vertical: Space.x1),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(Radii.full),
+          border: Border.all(color: c.line),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              gantt ? Icons.view_list_outlined : Icons.view_timeline_outlined,
+              size: 13,
+              color: c.ink3,
+            ),
+            const SizedBox(width: Space.x1),
+            Text(gantt ? '列表' : '甘特', style: Type.tiny(c).copyWith(color: c.ink2)),
           ],
         ),
       ),

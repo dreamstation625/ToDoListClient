@@ -309,24 +309,71 @@ class Api {
 
   /* --- 工时 ----------------------------------------------------------- */
 
-  Future<void> addWorkLog(String taskId, {required String date, required int minutes, String? note}) async {
-    await client.send('POST', '/api/v1/tasks/$taskId/work-logs', body: {
+  /// 登记一笔工时。
+  ///
+  /// 注意方向不对称：**请求里字段叫 `date`，响应里叫 `logDate`**。
+  /// 这不是笔误，实测服务端就是如此（`date` 进、`logDate` 出）。
+  /// 客户端必须按各自方向拼与读，把响应当请求用会静默丢掉日期。
+  ///
+  /// `date` 是本地日历日 `YYYY-MM-DD`，不是时间戳。传时间戳会让
+  /// 「23:00 加班」在东八区落成前一天，日汇总错一天且没有报错。
+  Future<WorkLog> addWorkLog(
+    String taskId, {
+    required String date,
+    required int minutes,
+    String? note,
+  }) async {
+    final r = await client.send('POST', '/api/v1/tasks/$taskId/work-logs', body: {
       'date': date,
       'minutes': minutes,
       if (note != null && note.isNotEmpty) 'note': note,
     });
+    return WorkLog.fromJson(r.asMap);
   }
 
-  Future<({List<Map<String, dynamic>> items, int totalMinutes})> workLogs(String taskId) async {
+  /// 列出任务的工时与合计。
+  ///
+  /// 列表与合计同源返回：拆成两次请求会让数字在慢网下先出现再跳。
+  /// 合计只含本任务，不含子任务（子任务工时由它自己的记录承载）。
+  Future<({List<WorkLog> items, int totalMinutes})> workLogs(String taskId) async {
     final r = await client.send('GET', '/api/v1/tasks/$taskId/work-logs');
     final map = r.asMap;
     return (
       items: (map['items'] as List? ?? const [])
           .whereType<Map>()
-          .map((e) => e.cast<String, dynamic>())
+          .map((e) => WorkLog.fromJson(e.cast<String, dynamic>()))
           .toList(),
       totalMinutes: (map['totalMinutes'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  /// 修改一笔工时。
+  ///
+  /// `version` 在**请求体**里而不是查询参数（删除才用查询参数）。
+  /// 只改给定字段：`note` 传空串表示清空，不传表示不改，两者必须区分，
+  /// 所以这里用 nullable 参数而不是「空串等于没填」。
+  Future<WorkLog> patchWorkLog(
+    String id, {
+    required int version,
+    String? date,
+    int? minutes,
+    String? note,
+  }) async {
+    final r = await client.send('PATCH', '/api/v1/work-logs/$id', body: {
+      'version': version,
+      if (date != null) 'date': date,
+      if (minutes != null) 'minutes': minutes,
+      if (note != null) 'note': note,
+    });
+    return WorkLog.fromJson(r.asMap);
+  }
+
+  /// 删除一笔工时。
+  ///
+  /// 工时真删、不进回收站。`version` 走查询参数——DELETE 带正文
+  /// 在部分代理与 fetch 实现里会被丢弃。
+  Future<void> deleteWorkLog(String id, {required int version}) async {
+    await client.send('DELETE', '/api/v1/work-logs/$id?version=$version');
   }
 
   /* --- 通知 ----------------------------------------------------------- */

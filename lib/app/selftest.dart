@@ -184,6 +184,37 @@ class SelfTest {
         }
       });
 
+      await _step('worklogs', () async {
+        final task = await api.createTask(title: '自检工时载体，可忽略');
+        try {
+          final log = await api.addWorkLog(
+            task.id,
+            date: _todayIso(),
+            minutes: 25,
+            note: '自检',
+          );
+          // 请求字段叫 date，响应字段叫 logDate。断言这一点，
+          // 防止有人「顺手统一」把读取改成 date 而静默拿到空串。
+          _expect(log.logDate.isNotEmpty, '响应里的 logDate 是空的');
+          _expect(log.minutes == 25, '分钟数对不上：${log.minutes}');
+
+          final list = await api.workLogs(task.id);
+          _expect(list.items.any((w) => w.id == log.id), '列表里找不到刚记的工时');
+          _expect(list.totalMinutes >= 25, '合计没有含这一笔');
+
+          final patched = await api.patchWorkLog(log.id, version: log.version, minutes: 40);
+          _expect(patched.minutes == 40, '改后分钟数不对');
+
+          await api.deleteWorkLog(patched.id, version: patched.version);
+          final after = await api.workLogs(task.id);
+          _expect(!after.items.any((w) => w.id == log.id), '删除后列表里还有这笔');
+          return {'id': log.id, 'date': log.logDate, 'total': list.totalMinutes};
+        } finally {
+          final latest = await api.task(task.id);
+          await api.deleteTask(task.id, version: latest.version);
+        }
+      });
+
       await _step('logout', () async {
         await api.logout();
         return {'ok': true};

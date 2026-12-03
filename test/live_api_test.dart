@@ -217,6 +217,76 @@ void main() {
     }
   }, skip: !live);
 
+  test('工时：登记→列表→合计→改→删完整闭环', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调工时载体，可忽略');
+    try {
+      // 请求体字段叫 date，响应字段叫 logDate。这个不对称是服务端契约
+      // 本身如此，用它当断言可以防止有人「顺手统一」成同一个名字。
+      final created = await api!.addWorkLog(
+        task.id,
+        date: '2026-11-30',
+        minutes: 95,
+        note: '联调',
+      );
+      expect(created.id, isNotEmpty);
+      expect(created.logDate, '2026-11-30', reason: '响应字段是 logDate，不是 date');
+      expect(created.minutes, 95);
+      expect(created.note, '联调');
+      expect(created.version, greaterThan(0));
+
+      final listed = await api!.workLogs(task.id);
+      expect(listed.items.map((w) => w.id), contains(created.id));
+      expect(listed.totalMinutes, greaterThanOrEqualTo(95),
+          reason: '列表与合计同源返回，合计应已含这一笔');
+
+      // 改：version 在请求体里。
+      final patched = await api!.patchWorkLog(
+        created.id,
+        version: created.version,
+        minutes: 120,
+        note: '补记半小时',
+      );
+      expect(patched.minutes, 120);
+      expect(patched.version, greaterThan(created.version), reason: '改后版本应自增');
+
+      // 删：version 走查询参数。
+      //
+      // 合计只能按「删除前后自己的差值」断言，不能拿一个绝对数减 120：
+      // 载体任务新建后可能被别处（如「我的一天」补录）带上工时，
+      // 那种情况下绝对数会变，但差值仍然是这一笔。
+      final beforeDelete = (await api!.workLogs(task.id)).totalMinutes;
+      await api!.deleteWorkLog(patched.id, version: patched.version);
+      final after = await api!.workLogs(task.id);
+      expect(after.items.map((w) => w.id), isNot(contains(created.id)));
+      expect(after.totalMinutes, beforeDelete - 120,
+          reason: '删掉一笔 120 分钟后，合计应正好少 120');
+    } finally {
+      final latest = await api!.task(task.id);
+      await api!.deleteTask(task.id, version: latest.version);
+    }
+  }, skip: !live);
+
+  test('工时 minutes 越界被拒（0 与 1441）', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调工时越界，可忽略');
+    try {
+      // 后端限制 1..1440。0 会让日汇总出现 0 分钟记录，
+      // 超过 1440 几乎必然是把小时填进了分钟。
+      await expectLater(
+        api!.addWorkLog(task.id, date: '2026-11-30', minutes: 0),
+        throwsA(isA<ApiException>()),
+      );
+      await expectLater(
+        api!.addWorkLog(task.id, date: '2026-11-30', minutes: 1441),
+        throwsA(isA<ApiException>()),
+      );
+    } finally {
+      final latest = await api!.task(task.id);
+      await api!.deleteTask(task.id, version: latest.version);
+    }
+  }, skip: !live);
+
   test('预览状态是四值之一，非 ready 不带 previewUrl', () async {
     if (!live) return;
     final task = await api!.createTask(title: '联调预览状态，可忽略');

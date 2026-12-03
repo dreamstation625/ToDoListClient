@@ -753,8 +753,46 @@ class Account {
       );
 }
 
-/// Office 预览的可用状态。
+/// 一笔工时记录。
 ///
+/// 响应里的日期字段是 `logDate`，而创建/修改时请求体里叫 `date`。
+/// 这个不对称是服务端契约本身如此，不是笔误——所以模型只认 `logDate`，
+/// 由 [Api] 负责在发请求时改写成 `date`。
+class WorkLog {
+  const WorkLog({
+    required this.id,
+    required this.taskId,
+    required this.logDate,
+    required this.minutes,
+    required this.note,
+    required this.version,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String taskId;
+
+  /// 本地日历日 `YYYY-MM-DD`。不是时刻——存日期才能让「23:00 加班」
+  /// 仍然落在当天。
+  final String logDate;
+
+  final int minutes;
+  final String note;
+  final int version;
+  final DateTime? createdAt;
+
+  static WorkLog fromJson(Map<String, dynamic> m) => WorkLog(
+        id: '${m['id'] ?? ''}',
+        taskId: '${m['taskId'] ?? ''}',
+        logDate: '${m['logDate'] ?? ''}',
+        minutes: (m['minutes'] as num?)?.toInt() ?? 0,
+        note: '${m['note'] ?? ''}',
+        version: (m['version'] as num?)?.toInt() ?? 0,
+        createdAt: _dt(m['createdAt']),
+      );
+}
+
+/// Office 预览的可用状态。
 /// 只有 [ready] 能在线看，其余一律只能下载。这个区别必须在界面上
 /// 表现出来：上传成功不等于能预览，用户点「预览」失败会以为是 bug。
 enum PreviewState {

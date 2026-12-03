@@ -8,6 +8,7 @@ import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import 'attachment_section.dart';
+import 'worklog_section.dart';
 import '../connect/connect_page.dart';
 import 'task_row.dart' show priorityLabel;
 
@@ -501,6 +502,13 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
           // 附件放在「预计工时」之前：说明之后紧接「这条任务带什么料」，
           // 比排在一堆数字后面更符合阅读顺序。
           AttachmentSection(
+            state: widget.state,
+            toast: widget.toast,
+            taskId: widget.taskId,
+          ),
+          const SizedBox(height: Space.x5),
+          // 工时放在预计工时之上：实际记了多少比估了多少更常被看。
+          WorkLogSection(
             state: widget.state,
             toast: widget.toast,
             taskId: widget.taskId,

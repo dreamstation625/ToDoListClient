@@ -6,6 +6,7 @@ import '../data/api.dart';
 import '../data/cache_db.dart';
 import '../data/api_client.dart';
 import '../data/models.dart';
+import '../platform/notification_service.dart';
 
 /// 无人值守自检。
 ///
@@ -233,6 +234,51 @@ class SelfTest {
           return {'entries': stats.entries, 'bytes': stats.bytes};
         } finally {
           await db.close();
+        }
+      });
+
+      await _step('local-notification', () async {
+        // 验证「本机定时通知」在这个宿主上真的能注册并投放。
+        //
+        // 为什么单列一步：通知插件是原生实现，Dart 侧改不动也测不到。
+        // Android 上曾出现「清单漏了接收器 → 代码全对但一条也不响」，
+        // Windows 上则是「AppUserModelID 与快捷方式不匹配 → 注册成功但
+        // 永不投放」。这两类问题都只在目标机上暴露，所以这里真的排一条
+        // 3 秒后的通知，再回读插件里的待排列表确认它被登记。
+        //
+        // 只验证到「登记成功」为止：投放是否真的弹出来需要人眼确认，
+        // 或者读系统的通知历史（Windows 没有稳定接口）。登记失败已经
+        // 能覆盖绝大多数部署问题。
+        final notifications = NotificationService();
+        try {
+          await notifications.init();
+          _expect(notifications.available, '通知服务在本平台不可用');
+          await notifications.refreshPermissions();
+
+          const probeId = 0x5E1F7E57;
+          final fireAt = DateTime.now().add(const Duration(seconds: 3));
+          final scheduled = await notifications.schedule(
+            id: probeId,
+            title: '待办自检',
+            body: '收到这条说明本机通知可用',
+            fireAt: fireAt,
+            payload: 'selftest',
+          );
+          _expect(scheduled, '安排本机通知失败');
+
+          final pending = await notifications.pendingIds();
+          _expect(pending.contains(probeId), '通知未被登记到插件待排列表');
+
+          // 清掉探针，不给目标机留一条没意义的通知。
+          await notifications.cancel(probeId);
+          return {
+            'granted': notifications.granted,
+            'exact': notifications.exactAlarmAllowed,
+            'pendingBefore': pending.length,
+            'probeId': probeId,
+          };
+        } finally {
+          notifications.dispose();
         }
       });
 

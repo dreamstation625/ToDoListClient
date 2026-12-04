@@ -95,6 +95,39 @@ class LocalStore {
   Future<void> saveLastUser(String baseUrl, String username) async {
     await (await prefs).setString(_userKey(baseUrl), username);
   }
+
+  /* --- 工时计时的起点 ------------------------------------------------ */
+
+  /// 计时起点按「实例｜账号｜任务」隔离。
+  ///
+  /// 存的是**开始时刻**而不是已累计的秒数。这一条是本功能成立的关键：
+  /// 累计秒数需要进程活着持续加，进程一死就停；开始时刻是常量，任何时候
+  /// 用 `现在 - 开始时刻` 算出来的都是对的，哪怕中间关过应用。
+  /// 也正因为如此，这里不需要任何后台任务或平台常驻能力。
+  String _timerKey(String scope, String taskId) =>
+      'timer:${Uri.encodeComponent(scope)}:${Uri.encodeComponent(taskId)}';
+
+  Future<void> saveTimerStart(
+    String scope,
+    String taskId,
+    DateTime startedAt,
+  ) async {
+    await (await prefs).setString(
+      _timerKey(scope, taskId),
+      startedAt.toUtc().toIso8601String(),
+    );
+  }
+
+  /// 读取计时起点。没有计时、或存的值坏了，都返回 null。
+  Future<DateTime?> readTimerStart(String scope, String taskId) async {
+    final raw = (await prefs).getString(_timerKey(scope, taskId));
+    if (raw == null) return null;
+    return DateTime.tryParse(raw)?.toLocal();
+  }
+
+  Future<void> clearTimerStart(String scope, String taskId) async {
+    await (await prefs).remove(_timerKey(scope, taskId));
+  }
 }
 
 /// 地址归一化。

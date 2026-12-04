@@ -73,6 +73,9 @@ class AppState extends ChangeNotifier {
 
   String? get cacheScope => _cacheScope;
 
+  /// 本机偏好存储。计时起点这类「属于这台设备、不属于服务端」的状态放这里。
+  LocalStore get store => _store;
+
   /// 最近一次读缓存的时间，界面据此显示「离线，数据截止到几点」。
   DateTime? _lastSyncedAt;
   DateTime? get lastSyncedAt => _lastSyncedAt;

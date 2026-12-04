@@ -21,7 +21,11 @@ migrate_working_dir/
 # The .vscode folder contains launch configuration and tasks you configure in
 # VS Code which you may wish to be included in version control, so this line
 # is commented out by default.
-#.vscode/
+#
+# 这里改成忽略：settings.json 里存的是本机绝对路径
+# （cmake.sourceDirectory 指向具体盘符），提交上来对别的机器无意义，
+# 还会在别人的编辑器里把路径改错。
+.vscode/
 
 # Flutter/Dart/Pub related
 **/doc/api/

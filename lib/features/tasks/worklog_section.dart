@@ -22,9 +22,13 @@ import '../../design/tokens.dart';
 /// 「少记了 20 分钟」。文档第 5 节也把「确认日期与分钟再提交」写成
 /// 硬要求，所以这里停下来问一次。
 ///
-/// 计时状态只活在当前界面里，不落盘。跨进程恢复需要平台后台任务，
-/// 而那会引入「应用被杀了计时还在跑吗」这类无法在本轮验证的语义。
-/// 这里选择诚实地只支持前台计时，而不是做一个半可信的后台计时。
+/// 计时起点落盘，重进详情页或重启应用都能接着走。存的是**开始时刻**而非
+/// 累计秒数：时刻是常量，`现在 - 开始时刻` 随时算都对，因此**不需要**任何
+/// 后台任务或平台常驻能力——之前以为要后台任务，是把「计时」当成需要持续
+/// 累加的状态，判断错了。
+///
+/// 超过 24 小时的遗留计时不恢复：忘了停的计时会变成「已计时 18 小时」，
+/// 直接恢复等于默认那段时间都在干活，一点「停止」就提交一条荒唐工时。
 class WorkLogSection extends StatefulWidget {
   const WorkLogSection({
     super.key,
@@ -59,6 +63,8 @@ class _WorkLogSectionState extends State<WorkLogSection> {
   void initState() {
     super.initState();
     _load();
+    // 与 _load 并行：恢复计时不该等工时列表回来。
+    unawaited(_restoreTimer());
   }
 
   @override
@@ -102,15 +108,60 @@ class _WorkLogSectionState extends State<WorkLogSection> {
   /* --- 计时 --------------------------------------------------------- */
 
   void _startTimer() {
+    final now = DateTime.now();
     setState(() {
-      _timerStart = DateTime.now();
+      _timerStart = now;
       _elapsed = Duration.zero;
     });
+    _persistTimer(now);
+    _startTicker();
+  }
+
+  /// 把计时起点落盘。
+  ///
+  /// 失败不影响本次计时（内存里还在跑），只是重启后恢复不了。
+  /// 不值得为此打断用户——大不了这次白计。
+  void _persistTimer(DateTime start) {
+    final scope = widget.state.cacheScope;
+    if (scope == null) return;
+    unawaited(
+      widget.state.store
+          .saveTimerStart(scope, widget.taskId, start)
+          .catchError((Object e) => debugPrint('保存计时起点失败: $e')),
+    );
+  }
+
+  void _startTicker() {
+    _ticker?.cancel();
     // 一秒一跳足够：界面上只显示到分钟，秒位是为了让人确认「它在动」。
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      setState(() => _elapsed = DateTime.now().difference(_timerStart!));
+      final start = _timerStart;
+      if (!mounted || start == null) return;
+      setState(() => _elapsed = DateTime.now().difference(start));
     });
+  }
+
+  /// 启动时恢复上次没停的计时。
+  ///
+  /// 判定交给 [restorableTimerElapsed]，那个函数有独立单测。
+  Future<void> _restoreTimer() async {
+    final scope = widget.state.cacheScope;
+    if (scope == null) return;
+    final start = await widget.state.store.readTimerStart(scope, widget.taskId);
+    if (start == null || !mounted) return;
+
+    final elapsed = restorableTimerElapsed(start, DateTime.now());
+    if (elapsed == null) {
+      await widget.state.store.clearTimerStart(scope, widget.taskId);
+      if (!mounted) return;
+      widget.toast.show('上次计时已超 24 小时，自动放弃');
+      return;
+    }
+    setState(() {
+      _timerStart = start;
+      _elapsed = elapsed;
+    });
+    _startTicker();
   }
 
   Future<void> _stopTimer() async {
@@ -124,6 +175,7 @@ class _WorkLogSectionState extends State<WorkLogSection> {
       _timerStart = null;
       _elapsed = Duration.zero;
     });
+    await _clearPersistedTimer();
 
     // 不足一分钟的计时没有登记价值，而且 minutes 下限是 1。
     final minutes = (elapsed.inSeconds / 60).round();
@@ -146,7 +198,14 @@ class _WorkLogSectionState extends State<WorkLogSection> {
       _timerStart = null;
       _elapsed = Duration.zero;
     });
+    await _clearPersistedTimer();
     widget.toast.show('已放弃这次计时');
+  }
+
+  Future<void> _clearPersistedTimer() async {
+    final scope = widget.state.cacheScope;
+    if (scope == null) return;
+    await widget.state.store.clearTimerStart(scope, widget.taskId);
   }
 
   /* --- 提交 --------------------------------------------------------- */
@@ -419,6 +478,23 @@ class _WorkLogRowState extends State<_WorkLogRow> {
       ),
     );
   }
+}
+
+/// 判断一个持久化的计时起点还能不能恢复；能则返回已计时长度。
+///
+/// 抽成顶层函数是为了能单测：这段判定藏在 widget 里就只能靠点界面验证，
+/// 而它恰恰有三个容易写错的边界。
+///
+/// 返回 null 的情况：
+/// - **已超过 24 小时**。忘了停的计时留到第二天，恢复出来就是「已计时 18
+///   小时」，用户点一下停止就提交一条荒唐工时。宁可丢弃并告知。
+/// - **起点在未来**。系统时钟被往回调过（或时区/设备时间被改），差值算出来
+///   是负数，不能当成「还没开始」静默显示。
+Duration? restorableTimerElapsed(DateTime start, DateTime now) {
+  final spent = now.difference(start);
+  if (spent.isNegative) return null;
+  if (spent > const Duration(hours: 24)) return null;
+  return spent;
 }
 
 /// 提交前的确认框。

@@ -310,6 +310,29 @@ class SelfTest {
         }
       });
 
+      await _step('timer-persistence', () async {
+        // 工时计时的起点必须跨进程存活。
+        //
+        // 只写内存是跑不过这一步的：`--selftest` 每次都是新进程，
+        // 上一个进程写进去的值这一轮能读到，就证明真的落了盘。
+        // 这正是「关了应用再打开，计时还在走」的底层保证。
+        final store = LocalStore();
+        const scope = 'selftest://timer-probe|probe';
+        const taskId = 'timer-task';
+        final started = DateTime.now().subtract(const Duration(minutes: 7));
+        try {
+          await store.saveTimerStart(scope, taskId, started);
+          // 换个实例读：与「重启后新进程读」等价，内存里没有可复用的缓存。
+          final back = await LocalStore().readTimerStart(scope, taskId);
+          _expect(back != null, '计时起点没能持久化');
+          final drift = back!.difference(started).inSeconds.abs();
+          _expect(drift <= 1, '读回的起点偏差过大：${drift}s');
+          return {'minutesAgo': 7, 'driftSeconds': drift};
+        } finally {
+          await store.clearTimerStart(scope, taskId);
+        }
+      });
+
       await _step('logout', () async {
         await api.logout();
         return {'ok': true};

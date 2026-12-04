@@ -20,6 +20,20 @@ import '../platform/notification_service.dart';
 ///   - [SessionStage.ready]      有会话，走主界面
 enum SessionStage { connecting, signedOut, ready }
 
+/// 本应用在系统日历里使用的日历名。
+///
+/// 带账号与主机名，两个账号在同一个实例上同步时不会写进同一个日历。
+/// 刻意只用 host 不带端口：同一实例换了端口仍指向同一份数据，换端口
+/// 不该在系统日历里多出一个日历。任一项缺失时返回 null——名字不完整
+/// 就宁可不建，也不要写出一个会跟别的账号撞车的日历。
+String? calendarNameFor({required String? baseUrl, required String? username}) {
+  if (baseUrl == null || baseUrl.isEmpty) return null;
+  if (username == null || username.isEmpty) return null;
+  final host = Uri.tryParse(baseUrl)?.host;
+  if (host == null || host.isEmpty) return null;
+  return '待办 · $host · $username';
+}
+
 /// 应用级状态。
 ///
 /// 用 [ChangeNotifier] 而不是引状态管理框架：这里的状态边界很清楚
@@ -414,6 +428,17 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 写开关状态。失败只记录，不改内存里的值——界面已经切过去了，
+  /// 为一次落盘失败把开关弹回去更让人困惑；下次启动读到旧值时
+  /// 用户会看到开关回到关闭，那是真实状态。
+  Future<void> _saveCalendarPreference(bool enabled) async {
+    try {
+      await _store.saveCalendarSync(enabled);
+    } catch (e) {
+      debugPrint('保存日历同步开关失败: $e');
+    }
+  }
+
   /// 开启或关闭自动同步。
   ///
   /// 开启时先要权限：用户拒绝就不再打开开关，避免出现「开着但一直失败」
@@ -432,11 +457,7 @@ class AppState extends ChangeNotifier {
     }
 
     _calendarSyncEnabled = enabled;
-    try {
-      await _store.saveCalendarSync(enabled);
-    } catch (e) {
-      debugPrint('保存日历同步开关失败: $e');
-    }
+    await _saveCalendarPreference(enabled);
     notifyListeners();
 
     if (enabled) {
@@ -475,13 +496,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// 日历名。带实例与账号，避免同一台设备上两个账号互相覆盖事件。
-  String? _calendarName() {
-    final base = _baseUrl?.value;
-    final user = _account?.username;
-    if (base == null || user == null) return null;
-    final host = Uri.tryParse(base)?.host ?? base;
-    return '待办 · $host · $user';
-  }
+  String? _calendarName() => calendarNameFor(
+        baseUrl: _baseUrl?.value,
+        username: _account?.username,
+      );
 
   /// 执行一次日历同步。
   ///
@@ -855,6 +873,10 @@ class AppState extends ChangeNotifier {
     final base = _baseUrl;
     final user = _account?.username;
 
+    // 先清日历：_resetAccount 之后就拿不到账号名，日历名拼不出来，
+    // 这个账号的事件会永远留在系统日历里。
+    final teardown = _teardownCalendar();
+
     if (api != null) {
       try {
         await api.logout();
@@ -865,11 +887,16 @@ class AppState extends ChangeNotifier {
     _apiClient?.clearSession();
     _resetAccount();
     _stage = SessionStage.signedOut;
+    // 关掉开关：下一个账号登录时不该自动往日历里写，
+    // 用户从没对那个账号同意过。
+    _calendarSyncEnabled = false;
+    await _saveCalendarPreference(false);
     final clearing = _clearSessionReminders();
     bumpRevision();
     if (base != null && user != null) {
       await _store.clearSession(base.value, user);
     }
+    await teardown;
     await clearing;
   }
 
@@ -906,6 +933,8 @@ class AppState extends ChangeNotifier {
     final api = _api;
     final base = _baseUrl;
     final user = _account?.username;
+    // 与 logout 同理：必须在清空账号之前把日历拆掉。
+    final teardown = _teardownCalendar();
     if (api != null) {
       try {
         await api.logout();
@@ -922,12 +951,15 @@ class AppState extends ChangeNotifier {
     _resetAccount();
     _reachable = false;
     _stage = SessionStage.connecting;
+    _calendarSyncEnabled = false;
+    await _saveCalendarPreference(false);
     final clearing = _clearSessionReminders();
     if (base != null && user != null) {
       await _store.clearSession(base.value, user);
     }
     await _store.saveLastBaseUrl('');
     bumpRevision();
+    await teardown;
     await clearing;
   }
 

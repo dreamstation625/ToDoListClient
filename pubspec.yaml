@@ -37,6 +37,7 @@ dev_dependencies:
   flutter_lints: ^5.0.0
   drift_dev: ^2.35.3
   build_runner: ^2.17.1
+  msix: ^3.18.0
 
 flutter:
   # 必须为 true：本应用的图标全部来自 Icons.*，那是 MaterialIcons 字体。
@@ -58,3 +59,26 @@ flutter:
 
   assets:
     - assets/fonts/SourceSerif4-LICENSE.md
+
+# Windows 安装包（MSIX）。
+#
+# 为什么必须是 MSIX 而不是普通的 exe 安装器：
+# flutter_local_notifications 的 Windows 实现要求应用具备 **package identity**。
+# 它自己的 README 写明，未打包的 exe 上 `cancel` 不生效、`getActiveNotifications`
+# 恒返回空——也就是说提醒能安排出去，但撤销不掉、也查不到。要可靠使用通知，
+# 只能走 MSIX。
+#
+# 没有真正的代码签名证书，这里用自签证书。代价是用户首次安装要先信任该证书，
+# 这是内部分发的常规做法；对外发布时必须换成受信任的证书。
+msix_config:
+  display_name: 待办
+  publisher_display_name: dreamstation625
+  identity_name: com.dreamstation625.todolistclient
+  msix_version: 1.0.0.0
+  publisher: CN=ToDoListClient
+  logo_path: assets/icon/app-icon.png
+  capabilities: internetClient
+  # 语言列表只留中文：多语言会额外生成资源目录，对单语言界面没有意义。
+  languages: zh-cn
+  # 允许用户选择安装位置，同时不要求管理员权限（按用户安装）。
+  install_certificate: false

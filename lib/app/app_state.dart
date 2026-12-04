@@ -7,6 +7,8 @@ import '../data/api_client.dart';
 import '../data/cache_db.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
+import '../platform/calendar_sync.dart';
+import '../platform/device_calendar.dart';
 import '../platform/notification_service.dart';
 
 /// 会话状态机。
@@ -28,14 +30,19 @@ class AppState extends ChangeNotifier {
     LocalStore? store,
     CacheDb? cache,
     NotificationService? notifications,
+    DeviceCalendar? calendar,
     ApiClient Function(String baseUrl)? createClient,
   })  : _store = store ?? LocalStore(),
         _cache = cache,
         _createClient = createClient ?? ((url) => ApiClient(baseUrl: url)),
-        notifications = notifications ?? NotificationService();
+        notifications = notifications ?? NotificationService(),
+        calendar = calendar ?? PlatformCalendar();
 
   /// 本机定时通知。同步成功后据此重排未来的提醒。
   final NotificationService notifications;
+
+  /// 系统日历。仅在用户主动开启后写入。
+  final DeviceCalendar calendar;
 
   final LocalStore _store;
   final ApiClient Function(String baseUrl) _createClient;
@@ -382,15 +389,200 @@ class AppState extends ChangeNotifier {
     _revision++;
     if (remindersChanged && _stage == SessionStage.ready) {
       unawaited(syncReminders());
+      // 排期或状态变了，日历也要跟着改。两者互不依赖，各自排队。
+      unawaited(syncCalendar());
     }
     notifyListeners();
   }
+
+  /* --- 系统日历同步 --------------------------------------------------- */
+
+  /// 用户是否已开启自动同步。默认关闭：写别人的日历需要明确同意。
+  bool _calendarSyncEnabled = false;
+  bool get calendarSyncEnabled => _calendarSyncEnabled;
+
+  /// 最近一次同步结果。null 表示本次会话还没同步过。
+  CalendarSyncReport? _calendarReport;
+  CalendarSyncReport? get calendarReport => _calendarReport;
+
+  /// 读取持久化的开关状态。启动时调一次。
+  Future<void> loadCalendarPreference() async {
+    try {
+      _calendarSyncEnabled = await _store.readCalendarSync();
+    } catch (e) {
+      debugPrint('读取日历同步开关失败: $e');
+    }
+  }
+
+  /// 开启或关闭自动同步。
+  ///
+  /// 开启时先要权限：用户拒绝就不再打开开关，避免出现「开着但一直失败」
+  /// 的假状态。关闭时清掉映射并删掉本应用建的日历——留着会让用户
+  /// 的系统日历里堆一批再也不更新的旧事件。
+  Future<bool> setCalendarSync(bool enabled) async {
+    if (enabled) {
+      if (!calendar.supported) return false;
+      final granted = await calendar.hasAccess() || await calendar.requestAccess();
+      if (!granted) {
+        _calendarSyncEnabled = false;
+        _calendarReport = const CalendarSyncReport(noPermission: true);
+        notifyListeners();
+        return false;
+      }
+    }
+
+    _calendarSyncEnabled = enabled;
+    try {
+      await _store.saveCalendarSync(enabled);
+    } catch (e) {
+      debugPrint('保存日历同步开关失败: $e');
+    }
+    notifyListeners();
+
+    if (enabled) {
+      await syncCalendar();
+    } else {
+      await _teardownCalendar();
+    }
+    return _calendarSyncEnabled == enabled;
+  }
+
+  /// 关闭同步后的清理：删日历、清映射。
+  Future<void> _teardownCalendar() async {
+    final scope = _cacheScope;
+    try {
+      // 日历 id 不单独存，按账户类型找回来再删。多实例共用一个日历名
+      // 会互相覆盖，所以名字里带上实例与账号。
+      if (calendar.supported) {
+        final name = _calendarName();
+        if (name != null) {
+          final id = await calendar.ensureCalendar(name);
+          if (id > 0) await calendar.deleteCalendar(id);
+        }
+      }
+    } catch (e) {
+      debugPrint('删除系统日历失败: $e');
+    }
+    if (scope != null) {
+      try {
+        await _cache?.clearCalendarLinks(scope);
+      } catch (e) {
+        debugPrint('清理日历映射失败: $e');
+      }
+    }
+    _calendarReport = null;
+    notifyListeners();
+  }
+
+  /// 日历名。带实例与账号，避免同一台设备上两个账号互相覆盖事件。
+  String? _calendarName() {
+    final base = _baseUrl?.value;
+    final user = _account?.username;
+    if (base == null || user == null) return null;
+    final host = Uri.tryParse(base)?.host ?? base;
+    return '待办 · $host · $user';
+  }
+
+  /// 执行一次日历同步。
+  ///
+  /// 与提醒同步一样串行、可合并：同一时刻只跑一轮，期间的请求合并进
+  /// 下一轮。两者共用任务列表，但没有先后依赖——日历不开就不跑。
+  Future<void> syncCalendar() {
+    if (_disposed || !_calendarSyncEnabled) return Future.value();
+    _calendarSyncRequested = true;
+    return _calendarSync ??= _drainCalendarSync();
+  }
+
+  Future<void> _drainCalendarSync() async {
+    try {
+      while (_calendarSyncRequested && !_disposed) {
+        _calendarSyncRequested = false;
+        await _syncCalendarOnce();
+      }
+    } finally {
+      _calendarSync = null;
+    }
+  }
+
+  Future<void> _syncCalendarOnce() async {
+    final api = _api;
+    final scope = _cacheScope;
+    final name = _calendarName();
+    final tz = _account?.preferences.timeZone;
+    if (api == null || scope == null || name == null || _stage != SessionStage.ready) {
+      return;
+    }
+
+    try {
+      // 复用提醒同步那套分页读取：任务集合必须与服务端一致，
+      // 否则会出现「日历里有、列表里没有」的幽灵事件。
+      //
+      // 用 map 按 id 去重而不是 List：服务端在翻页期间有新写入时，
+      // 同一条任务可能出现在两页里；日历按任务建事件，重复收集就会
+      // 给同一个任务建两条事件（提醒那边用 map 覆盖，不会暴露这个问题）。
+      final tasks = <String, Task>{};
+      String? cursor;
+      final seen = <String>{};
+      do {
+        final page = await api.tasks(
+          status: const [TaskStatus.notStarted, TaskStatus.inProgress],
+          cursor: cursor,
+        );
+        for (final task in page.items) {
+          tasks[task.id] = task;
+        }
+        cursor = page.nextCursor;
+        if (cursor == '') cursor = null;
+        if (cursor != null && !seen.add(cursor)) {
+          throw StateError('日历同步遇到重复的分页游标');
+        }
+      } while (cursor != null);
+
+      final sync = CalendarSync(
+        calendar: calendar,
+        calendarName: name,
+        timeZone: tz == null || tz.isEmpty ? 'Asia/Shanghai' : tz,
+      );
+      // 先读映射再同步：否则每一轮都会把已有事件当成陌生事件，
+      // 在用户的日历里插出一批重复项。
+      final known = await _cache?.readCalendarLinks(scope) ?? const <String, int>{};
+      final report = await sync.run(tasks.values, existing: known);
+
+      // 以本轮结果为准回写：成功项更新 id，失败项保留旧映射以免下轮重复新建，
+      // 已无对应任务的项删掉。
+      if (_cache != null) {
+        for (final entry in report.links.entries) {
+          if (known[entry.key] != entry.value) {
+            await _cache!.putCalendarLink(scope, entry.key, entry.value);
+          }
+        }
+        for (final taskId in known.keys) {
+          if (!report.links.containsKey(taskId)) {
+            await _cache!.deleteCalendarLink(scope, taskId);
+          }
+        }
+      }
+
+      _calendarReport = report;
+    } catch (e) {
+      if (!_disposed) {
+        debugPrint('同步系统日历失败: $e');
+        _calendarReport = CalendarSyncReport(failures: ['$e']);
+      }
+    } finally {
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void>? _calendarSync;
+  bool _calendarSyncRequested = false;
 
   /* --- 启动 ----------------------------------------------------------- */
 
   /// 冷启动：读上次的实例地址与会话，能恢复就直接进主界面。
   Future<void> boot() async {
     _themeMode = _parseTheme(await _store.readThemeMode());
+    await loadCalendarPreference();
 
     final saved = await _store.readLastBaseUrl();
     if (saved != null) {
@@ -453,6 +645,7 @@ class AppState extends ChangeNotifier {
       await _store.saveLastBaseUrl(base.value);
       _stage = _account != null ? SessionStage.ready : SessionStage.signedOut;
       unawaited(_account != null ? syncReminders() : _clearSessionReminders());
+      if (_account != null) unawaited(syncCalendar());
       return true;
     } on ApiException catch (e) {
       _reachable = false;

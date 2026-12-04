@@ -36,18 +36,27 @@ part 'cache_db.g.dart';
 /// `clearScope` 供退出登录时整段清掉。切换实例后旧 scope 的数据还在
 /// 库里但读不到——这与「退出后立即隐藏原实例数据」的要求一致，
 /// 同时保留「再次登录同一实例可继续用缓存」的能力。
-@DriftDatabase(tables: [CacheEntries])
-@DriftDatabase(tables: [CacheEntries])
+@DriftDatabase(tables: [CacheEntries, CalendarLinks])
 class CacheDb extends _$CacheDb {
   CacheDb(super.e);
 
   /// 库结构版本。改表结构时必须同步 +1，否则老库不会触发迁移，
   /// 表现是「升级后读到旧表结构，字段全是默认值」。
   ///
-  /// 当前是 1。缓存可以随时重建（丢了只是要联网重拉），所以将来加字段
-  /// 优先考虑直接 `deleteTable` 重建，而不是写迁移。
+  /// 2：新增 `calendar_links`（任务 → 系统日历事件）。这张表不能像缓存
+  /// 那样随时清空——丢了会导致系统日历里堆满重复事件，所以它走迁移，
+  /// 而不是复用「删表重建」的省事做法。
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (m) => m.createAll(),
+        onUpgrade: (m, from, to) async {
+          // 缓存表可以重建（丢了只是要联网重拉），映射表不行。
+          if (from < 2) await m.createTable(calendarLinks);
+        },
+      );
 
   /// 打开默认位置的库。
   ///
@@ -154,6 +163,48 @@ class CacheDb extends _$CacheDb {
     }
     return (entries: rows.length, bytes: bytes);
   }
+
+  /* --- 系统日历映射 -------------------------------------------------- */
+
+  /// 读出某个 scope 下「任务 → 日历事件」的全部映射。
+  ///
+  /// 按 scope 隔离的理由与缓存一致：换个账号同步时不能把上一个账号
+  /// 的任务当成自己的事件去改。
+  Future<Map<String, int>> readCalendarLinks(String scope) async {
+    final rows = await (select(calendarLinks)
+          ..where((t) => t.scope.equals(scope)))
+        .get();
+    return {for (final r in rows) r.taskId: r.eventId};
+  }
+
+  /// 记录一条映射。同一任务重复写入是更新，不产生第二行。
+  Future<void> putCalendarLink(
+    String scope,
+    String taskId,
+    int eventId, {
+    int? calendarId,
+  }) async {
+    await into(calendarLinks).insertOnConflictUpdate(
+      CalendarLinksCompanion.insert(
+        scope: scope,
+        taskId: taskId,
+        eventId: eventId,
+        calendarId: Value(calendarId),
+        updatedAt: DateTime.now().toUtc(),
+      ),
+    );
+  }
+
+  Future<void> deleteCalendarLink(String scope, String taskId) async {
+    await (delete(calendarLinks)
+          ..where((t) => t.scope.equals(scope) & t.taskId.equals(taskId)))
+        .go();
+  }
+
+  /// 退出登录或关闭同步时清掉整段映射。
+  Future<void> clearCalendarLinks(String scope) async {
+    await (delete(calendarLinks)..where((t) => t.scope.equals(scope))).go();
+  }
 }
 
 /// 缓存条目。
@@ -173,4 +224,27 @@ class CacheEntries extends Table {
 
   @override
   Set<Column> get primaryKey => {scope, key};
+}
+
+/// 「任务 → 系统日历事件」的映射。
+///
+/// 单独一张表而不是塞进缓存键值：缓存可以整段清掉再重拉，这张表一旦
+/// 丢失，系统日历里的事件就再也对不上任务了——下次同步会重新建一批，
+/// 用户的日历里出现成对的重复事件。所以它有独立主键、独立清理入口。
+class CalendarLinks extends Table {
+  /// 与缓存相同的隔离维度：实例地址 + 账号。
+  TextColumn get scope => text()();
+
+  TextColumn get taskId => text()();
+
+  /// Calendar Provider 返回的事件 id。
+  IntColumn get eventId => integer()();
+
+  /// 事件所在的日历 id。日历被用户删掉后据此发现并重建。
+  IntColumn get calendarId => integer().nullable()();
+
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {scope, taskId};
 }

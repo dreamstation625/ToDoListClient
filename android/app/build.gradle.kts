@@ -100,4 +100,8 @@ dependencies {
     // core library desugaring 的实现库。flutter_local_notifications 用了
     // java.time，API 26 以下没有这些类，靠它补上。
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // 显式声明：MainActivity 用 ActivityCompat/ContextCompat 申请日历权限。
+    // Flutter embedding 会间接把它带进来，但依赖别人的间接依赖等于把
+    // 「哪天插件换了实现」变成一次构建错误，不如自己写清楚。
+    implementation("androidx.core:core:1.13.1")
 }

@@ -103,6 +103,45 @@ class _SettingsViewState extends State<SettingsView> {
     if (ok == true) await widget.state.forgetInstance();
   }
 
+  /// 开启前先确认：用户得知道我们会往他的系统日历里写东西。
+  Future<void> _toggleCalendar() async {
+    if (widget.state.calendarSyncEnabled) {
+      await widget.state.setCalendarSync(false);
+      if (mounted) widget.toast.show('已关闭日历同步');
+      return;
+    }
+
+    final c = AppTheme.of(context).colors;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: c.surface,
+        title: Text('同步到系统日历？', style: Type.title(c)),
+        content: Text(
+          '会创建一个「待办」专用日历，把未来 30 天有排期的任务写进去。'
+          '只写这个日历，不动你其它日历。关闭时会删掉它。',
+          style: Type.small(c),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('取消', style: Type.small(c)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('开启', style: Type.small(c)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    final enabled = await widget.state.setCalendarSync(true);
+    if (!mounted) return;
+    widget.toast.show(enabled ? '已开始同步到系统日历' : '没有日历权限，同步未开启');
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context).colors;
@@ -220,6 +259,11 @@ class _SettingsViewState extends State<SettingsView> {
                 value: _notificationStatusOf(widget.state),
                 colors: c,
               ),
+              _InfoRow(
+                label: '系统日历',
+                value: _calendarStatusOf(widget.state),
+                colors: c,
+              ),
             ],
           ),
         ),
@@ -271,6 +315,40 @@ class _SettingsViewState extends State<SettingsView> {
                 GhostButton(
                   label: widget.state.reminderSyncFailed ? '重试提醒同步' : '同步提醒',
                   onTap: widget.state.syncReminders,
+                ),
+            ],
+          ),
+        ],
+
+        // 系统日历同步。只有平台支持才显示，不给点了会报错的按钮。
+        //
+        // 用 Row 而不是 Wrap：Wrap 会把单个子项拉到整行宽度，
+        // 而 GhostButton 的可点区域只有文字那一小块（内部 Row 是
+        // MainAxisSize.min），于是按钮看起来占满一行、实际只有左侧
+        // 一小段能点。Align 收窄后边界与视觉一致。
+        if (widget.state.calendar.supported) ...[
+          const SizedBox(height: Space.x4),
+          Wrap(
+            spacing: Space.x2,
+            runSpacing: Space.x2,
+            children: [
+              Align(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: GhostButton(
+                  label: widget.state.calendarSyncEnabled ? '关闭日历同步' : '同步到系统日历',
+                  danger: widget.state.calendarSyncEnabled,
+                  onTap: _toggleCalendar,
+                ),
+              ),
+              if (widget.state.calendarSyncEnabled)
+                Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: GhostButton(
+                    label: '立即同步',
+                    onTap: widget.state.syncCalendar,
+                  ),
                 ),
             ],
           ),
@@ -455,6 +533,18 @@ String _notificationStatusOf(AppState state) {
   final count = state.scheduledCount;
   final base = count > 0 ? '已排 $count 条' : '暂无待提醒';
   return n.exactAlarmAllowed ? base : '$base（可能延后）';
+}
+
+/// 日历状态。区分「没开」「没权限」「同步失败」「已同步几条」，
+/// 而不是一律显示「可用」——用户要靠这一行判断日历里为什么没内容。
+String _calendarStatusOf(AppState state) {
+  if (!state.calendar.supported) return '此平台不支持';
+  if (!state.calendarSyncEnabled) return '未开启';
+  final report = state.calendarReport;
+  if (report == null) return '已开启';
+  if (report.noPermission) return '没有日历权限';
+  if (report.failures.isNotEmpty) return '同步失败（${report.failures.length} 条）';
+  return '已同步 ${report.total} 条';
 }
 
 /// 与 [_InfoRow] 同一套排版，但整行可点。

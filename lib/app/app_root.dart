@@ -46,6 +46,8 @@ class _AppRootState extends State<AppRoot> {
     _lifecycle = AppLifecycleListener(onResume: () {
       if (_booted && _state.stage == SessionStage.ready) {
         unawaited(_state.syncReminders());
+        // 回到前台时日历也可能被用户在系统日历里改过，重同步一次。
+        unawaited(_state.syncCalendar());
       }
     });
 

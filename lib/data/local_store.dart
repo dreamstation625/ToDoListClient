@@ -30,6 +30,7 @@ class LocalStore {
 
   static const _kLastBaseUrl = 'client.lastBaseUrl';
   static const _kTheme = 'client.theme';
+  static const _kCalendarSync = 'client.calendarSync';
 
   /* --- 实例地址 ------------------------------------------------------- */
 
@@ -37,6 +38,16 @@ class LocalStore {
 
   Future<void> saveLastBaseUrl(String url) async {
     await (await prefs).setString(_kLastBaseUrl, url);
+  }
+
+  /* --- 系统日历同步开关 ------------------------------------------------ */
+
+  /// 默认关闭。写用户日历是需要明确同意的动作，不能因为「有权限就同步」。
+  Future<bool> readCalendarSync() async =>
+      (await prefs).getBool(_kCalendarSync) ?? false;
+
+  Future<void> saveCalendarSync(bool enabled) async {
+    await (await prefs).setBool(_kCalendarSync, enabled);
   }
 
   /* --- 主题 ----------------------------------------------------------- */

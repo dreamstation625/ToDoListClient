@@ -201,6 +201,7 @@ class _SearchPageState extends State<SearchPage> {
       final updated = task.status == TaskStatus.completed
           ? await widget.state.api.reopen(task.id)
           : await widget.state.api.complete(task.id);
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _results = _results.map((t) => t.id == updated.id ? updated : t).toList();
@@ -208,7 +209,6 @@ class _SearchPageState extends State<SearchPage> {
         // 但保留它并置灰更能说明「我刚才操作的是这条」。
         // 两种都有道理，这里选择保留：搜索场景下用户往往要连勾好几条。
       });
-      widget.state.bumpRevision();
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {

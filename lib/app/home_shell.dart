@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'app_state.dart';
@@ -13,6 +14,7 @@ import '../features/stats/stats_view.dart';
 import '../features/notifications/notifications_page.dart';
 import '../features/search/search_page.dart';
 import '../features/tasks/quick_add.dart';
+import '../features/tasks/task_detail.dart';
 
 /// 应用主框架。
 ///
@@ -59,6 +61,35 @@ class _HomeShellState extends State<HomeShell> {
     // Shortcuts 会先把按键交给文本框，Ctrl+K 就永远唤不出来。
     HardwareKeyboard.instance.addHandler(_onKey);
     _refreshUnread();
+
+    // 点通知进来要直接落到那条任务上。分两种情况，这里都要接：
+    // 冷启动时 pendingTask 在主框架建好之前就已经有值，必须主动读一次；
+    // 应用在后台时点通知不会重建主框架，得靠监听后续的变化。
+    widget.state.notifications.pendingTask.addListener(_onPendingTask);
+    final pending = widget.state.notifications.takePendingTask();
+    if (pending != null) _openTaskAfterFrame(pending);
+  }
+
+  void _onPendingTask() {
+    final taskId = widget.state.notifications.takePendingTask();
+    if (taskId != null) _openTaskAfterFrame(taskId);
+  }
+
+  /// 等这一帧画完再开详情。
+  ///
+  /// 冷启动路径上这里还在 initState 里，此时 Navigator 尚未挂载，
+  /// 直接 show 会抛「no Navigator」；而且首次进主界面正忙着拉数据，
+  /// 同一帧再叠一个弹层容易和加载态互相盖住。
+  void _openTaskAfterFrame(String taskId) {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // 覆盖层先收掉：用户从通知点进来时不该停在搜索或通知中心上。
+      setState(() {
+        _searchOpen = false;
+        _notificationsOpen = false;
+      });
+      TaskDetailSheet.show(context, widget.state, widget.toast, taskId);
+    });
   }
 
   Future<void> _refreshUnread() async {
@@ -74,6 +105,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
+    widget.state.notifications.pendingTask.removeListener(_onPendingTask);
     super.dispose();
   }
 

@@ -7,6 +7,7 @@ import '../data/api_client.dart';
 import '../data/cache_db.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
+import '../platform/notification_service.dart';
 
 /// 会话状态机。
 ///
@@ -23,11 +24,21 @@ enum SessionStage { connecting, signedOut, ready }
 /// （一个实例、一个账号、一批缓存），框架带来的抽象在这个规模上
 /// 只会让人多翻一层文件才能回答「这个值是谁改的」。
 class AppState extends ChangeNotifier {
-  AppState({LocalStore? store, CacheDb? cache})
-      : _store = store ?? LocalStore(),
-        _cache = cache;
+  AppState({
+    LocalStore? store,
+    CacheDb? cache,
+    NotificationService? notifications,
+    ApiClient Function(String baseUrl)? createClient,
+  })  : _store = store ?? LocalStore(),
+        _cache = cache,
+        _createClient = createClient ?? ((url) => ApiClient(baseUrl: url)),
+        notifications = notifications ?? NotificationService();
+
+  /// 本机定时通知。同步成功后据此重排未来的提醒。
+  final NotificationService notifications;
 
   final LocalStore _store;
+  final ApiClient Function(String baseUrl) _createClient;
 
   /// 离线缓存。可能为 null（库打不开时），所有调用都要容错——
   /// 缓存不可用只是退化为纯在线，不该让应用起不来。
@@ -197,8 +208,181 @@ class AppState extends ChangeNotifier {
   int _revision = 0;
   int get revision => _revision;
 
-  void bumpRevision() {
+  Future<void>? _reminderSync;
+  bool _reminderSyncRequested = false;
+  bool _clearPendingReminders = false;
+  int _reminderSession = 0;
+  bool _disposed = false;
+
+  int _scheduledCount = 0;
+  int get scheduledCount => _scheduledCount;
+  bool _reminderSyncFailed = false;
+  bool get reminderSyncFailed => _reminderSyncFailed;
+
+  /// 串行更新；一轮同步期间的修改合并到下一轮，避免较旧的结果覆盖新安排。
+  Future<void> syncReminders() {
+    if (_disposed) return Future.value();
+    _reminderSyncRequested = true;
+    return _reminderSync ??= _drainReminderSync();
+  }
+
+  Future<void> _drainReminderSync() async {
+    try {
+      while (_reminderSyncRequested && !_disposed) {
+        _reminderSyncRequested = false;
+        await _syncRemindersOnce();
+      }
+    } finally {
+      _reminderSync = null;
+    }
+  }
+
+  Future<void> _syncRemindersOnce() async {
+    final api = _api;
+    final session = _reminderSession;
+    bool isCurrent() => !_disposed && session == _reminderSession && identical(api, _api);
+    final previous = (notifications.available, notifications.granted,
+        notifications.androidChannelBlocked, notifications.exactAlarmAllowed,
+        _scheduledCount, _reminderSyncFailed);
+    try {
+      await notifications.refreshPermissions();
+      if (!isCurrent() || !notifications.available) return;
+      if (_clearPendingReminders) {
+        _clearPendingReminders = false;
+        try {
+          await notifications.cancelAll();
+        } catch (_) {
+          _clearPendingReminders = true;
+          rethrow;
+        }
+      }
+      if (!isCurrent() || api == null || _stage != SessionStage.ready) return;
+      if (!notifications.granted) {
+        _scheduledCount = 0;
+        _reminderSyncFailed = false;
+        return;
+      }
+
+      final pending = await notifications.pendingIds();
+      if (!isCurrent()) return;
+      _scheduledCount = pending.length;
+      final now = DateTime.now();
+      final horizon = now.add(const Duration(days: 30));
+      final desired = <int, ({Task task, Reminder rule, DateTime at})>{};
+      final cursors = <String>{};
+      String? cursor;
+      do {
+        final page = await api.tasks(
+          status: const [TaskStatus.notStarted, TaskStatus.inProgress],
+          cursor: cursor,
+        );
+        if (!isCurrent()) return;
+        // 不按任务排期过滤：未排期的任务也可以有绝对时间提醒。
+        const batchSize = 4;
+        for (var i = 0; i < page.items.length; i += batchSize) {
+          final batch = page.items.skip(i).take(batchSize);
+          final lists = await Future.wait(batch.map((task) async {
+            try {
+              return (task: task, rules: await api.reminders(task.id));
+            } on ApiException catch (e) {
+              if (e.code != 'task.not_found') rethrow;
+              // 列出以后才被删除的任务明确没有待排提醒。
+              return (task: task, rules: const <Reminder>[]);
+            }
+          }));
+          if (!isCurrent()) return;
+          for (final item in lists) {
+            for (final rule in item.rules) {
+              final at = rule.nextFireAt;
+              if (!rule.enabled || !rule.willFire || at == null ||
+                  !at.isAfter(now) || at.isAfter(horizon)) {
+                continue;
+              }
+              final id = NotificationService.notificationId(item.task.id, rule.id);
+              desired[id] = (task: item.task, rule: rule, at: at);
+            }
+          }
+        }
+        cursor = page.nextCursor;
+        if (cursor == '') cursor = null;
+        if (cursor != null && !cursors.add(cursor)) {
+          throw StateError('提醒同步遇到重复的任务分页游标');
+        }
+      } while (cursor != null);
+
+      // 只有完整读取成功后才移除过期的安排，避免断网或只读到一页就丢提醒。
+      if (_reminderSyncRequested) return;
+      final applyAt = DateTime.now();
+      final candidates = desired.entries.where((e) => e.value.at.isAfter(applyAt)).toList()
+        ..sort((a, b) => a.value.at.compareTo(b.value.at));
+      final limit = notifications.pendingLimit;
+      final selected = limit == null ? candidates : candidates.take(limit).toList();
+      final selectedIds = {for (final entry in selected) entry.key};
+      for (final id in pending.difference(selectedIds)) {
+        if (!isCurrent() || _reminderSyncRequested) return;
+        await notifications.cancel(id);
+      }
+      final failedIds = <int>{};
+      for (final entry in selected) {
+        if (!isCurrent() || _reminderSyncRequested) return;
+        final item = entry.value;
+        if (!await notifications.schedule(
+          id: entry.key,
+          title: item.task.title,
+          body: _reminderBody(item.rule),
+          fireAt: item.at,
+          payload: item.task.id,
+        )) {
+          failedIds.add(entry.key);
+        }
+      }
+      if (!isCurrent()) return;
+      final actual = await notifications.pendingIds();
+      if (!isCurrent()) return;
+      _scheduledCount = actual.length;
+      final checkedAt = DateTime.now();
+      _reminderSyncFailed = selected.any((entry) =>
+          entry.value.at.isAfter(checkedAt) &&
+          (failedIds.contains(entry.key) || !actual.contains(entry.key)));
+    } catch (e) {
+      if (!isCurrent()) return;
+      if (e is ApiException && e.isUnauthorized) {
+        // 清理也由同一个队列执行，不能在当前轮里等待它。
+        unawaited(handleUnauthorized());
+        return;
+      }
+      _reminderSyncFailed = true;
+      debugPrint('同步本机通知失败: $e');
+    } finally {
+      if (isCurrent() && previous != (notifications.available, notifications.granted,
+          notifications.androidChannelBlocked, notifications.exactAlarmAllowed,
+          _scheduledCount, _reminderSyncFailed)) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _clearSessionReminders() {
+    _reminderSession++;
+    _clearPendingReminders = true;
+    _scheduledCount = 0;
+    _reminderSyncFailed = false;
+    return syncReminders();
+  }
+
+  /// 通知正文。按触发方式给一句短描述，不重复标题。
+  static String _reminderBody(Reminder r) => switch (r.triggerKind) {
+        TriggerKind.beforeStart => '任务即将开始',
+        TriggerKind.beforeEnd => '任务即将截止',
+        TriggerKind.atTime => '提醒时间到了',
+      };
+
+  void bumpRevision({bool remindersChanged = false}) {
+    if (_disposed) return;
     _revision++;
+    if (remindersChanged && _stage == SessionStage.ready) {
+      unawaited(syncReminders());
+    }
     notifyListeners();
   }
 
@@ -223,6 +407,7 @@ class AppState extends ChangeNotifier {
 
     // 没有保存过地址，或者地址已经不可解析：走连接页。
     _stage = SessionStage.connecting;
+    unawaited(_clearSessionReminders());
     notifyListeners();
   }
 
@@ -245,7 +430,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final client = ApiClient(baseUrl: base.value);
+      final client = _createClient(base.value);
       final api = Api(client);
 
       // 先读 meta 与 setup：两个都免鉴权，用来确认「这是个 ToDoListCloud
@@ -267,6 +452,7 @@ class AppState extends ChangeNotifier {
 
       await _store.saveLastBaseUrl(base.value);
       _stage = _account != null ? SessionStage.ready : SessionStage.signedOut;
+      unawaited(_account != null ? syncReminders() : _clearSessionReminders());
       return true;
     } on ApiException catch (e) {
       _reachable = false;
@@ -294,6 +480,7 @@ class AppState extends ChangeNotifier {
       _baseUrl = null;
       _meta = null;
       _setup = null;
+      _resetAccount();
       _stage = SessionStage.connecting;
       return false;
     } finally {
@@ -316,7 +503,7 @@ class AppState extends ChangeNotifier {
     final saved = await _store.readSession(base.value, lastUser);
     if (saved == null || saved.isEmpty) return false;
 
-    final client = ApiClient(baseUrl: base.value);
+    final client = _createClient(base.value);
     client.restoreSession(saved);
     final api = Api(client);
 
@@ -332,6 +519,7 @@ class AppState extends ChangeNotifier {
     _setCacheScope(base, lastUser);
     _offlineAtBoot = true;
     _stage = SessionStage.ready;
+    unawaited(syncReminders());
     return true;
   }
 
@@ -408,6 +596,10 @@ class AppState extends ChangeNotifier {
       await _store.saveSession(base.value, account.username, api.client.exportSession());
       await _store.saveLastUser(base.value, account.username);
       _themeMode = _parseTheme(account.preferences.theme);
+      // 登录后立刻按当前实例重排通知。放这里而不是 boot：
+      // 缓存分区（scope）已经建好，且用户刚完成一次明确的动作，
+      // 此时安排通知最不容易被当成「莫名其妙弹东西」。
+      unawaited(syncReminders());
       return true;
     } on ApiException catch (e) {
       _lastError = switch (e.status) {
@@ -441,9 +633,11 @@ class AppState extends ChangeNotifier {
         timeZone: timeZone,
       );
       _account = account;
+      _setCacheScope(base, account.username);
       _stage = SessionStage.ready;
       await _store.saveSession(base.value, account.username, api.client.exportSession());
       await _store.saveLastUser(base.value, account.username);
+      unawaited(syncReminders());
       if (_setup != null) {
         _setup = SetupState(
           needsSetup: false,
@@ -471,22 +665,28 @@ class AppState extends ChangeNotifier {
     if (api != null) {
       try {
         await api.logout();
-      } on ApiException {
-        // 会话已失效时后端也返回 204；真失败也照样清本地。
+      } on Exception {
+        // 后端离线、超时或会话已失效时，照样清理本机。
       }
     }
+    _apiClient?.clearSession();
+    _resetAccount();
+    _stage = SessionStage.signedOut;
+    final clearing = _clearSessionReminders();
+    bumpRevision();
     if (base != null && user != null) {
       await _store.clearSession(base.value, user);
     }
+    await clearing;
+  }
+
+  void _resetAccount() {
     _account = null;
-    // 只把内存里的 scope 清掉，**不删磁盘缓存**：再次登录同一实例时
-    // 还能立刻用上已同步内容。切换实例时旧 scope 的数据读不到，
-    // 这已满足「退出后立即隐藏原实例数据」的要求。
+    // 隔离旧账号的数据，但保留其磁盘缓存，供该账号下次离线读取。
     _cacheScope = null;
+    _offlineAtBoot = false;
     _showingCache = false;
     _lastSyncedAt = null;
-    _stage = SessionStage.signedOut;
-    bumpRevision();
   }
 
   /// 设缓存分区。
@@ -511,11 +711,13 @@ class AppState extends ChangeNotifier {
   /// 切换实例：断开当前实例，回到连接页。原实例数据不再显示。
   Future<void> forgetInstance() async {
     final api = _api;
+    final base = _baseUrl;
+    final user = _account?.username;
     if (api != null) {
       try {
         await api.logout();
-      } on ApiException {
-        /* 忽略 */
+      } on Exception {
+        // 切换实例不依赖旧实例在线。
       }
     }
     _apiClient?.close();
@@ -524,11 +726,16 @@ class AppState extends ChangeNotifier {
     _baseUrl = null;
     _meta = null;
     _setup = null;
-    _account = null;
+    _resetAccount();
     _reachable = false;
     _stage = SessionStage.connecting;
+    final clearing = _clearSessionReminders();
+    if (base != null && user != null) {
+      await _store.clearSession(base.value, user);
+    }
     await _store.saveLastBaseUrl('');
     bumpRevision();
+    await clearing;
   }
 
   /* --- 偏好 ----------------------------------------------------------- */
@@ -553,7 +760,7 @@ class AppState extends ChangeNotifier {
     if (api == null || _account == null) return;
     final prefs = await api.patchPreferences(timeZone: tz);
     _account = Account(username: _account!.username, preferences: prefs);
-    bumpRevision();
+    bumpRevision(remindersChanged: true);
   }
 
   Future<void> setOverdueLimit(int limit) async {
@@ -566,16 +773,23 @@ class AppState extends ChangeNotifier {
 
   /// 会话失效的兜底处理：任何页面遇到 401 都调它。
   Future<void> handleUnauthorized() async {
+    if (_disposed || _stage != SessionStage.ready) return;
     final base = _baseUrl;
     final user = _account?.username;
     _apiClient?.clearSession();
-    if (base != null && user != null) {
-      await _store.clearSession(base.value, user);
-    }
-    _account = null;
+    _resetAccount();
     _stage = SessionStage.signedOut;
     _lastError = '会话已失效，请重新登录';
+    final clearing = _clearSessionReminders();
     notifyListeners();
+    if (base != null && user != null) {
+      try {
+        await _store.clearSession(base.value, user);
+      } catch (e) {
+        debugPrint('清除已失效的会话失败: $e');
+      }
+    }
+    await clearing;
   }
 
   static ThemeMode _parseTheme(String v) => switch (v) {
@@ -592,7 +806,9 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _apiClient?.close();
+    notifications.dispose();
     super.dispose();
   }
 }

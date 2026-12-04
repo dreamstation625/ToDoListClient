@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -23,6 +25,7 @@ class AppRoot extends StatefulWidget {
 class _AppRootState extends State<AppRoot> {
   final _state = AppState();
   final _toast = ToastCenter();
+  late final AppLifecycleListener _lifecycle;
   bool _booted = false;
 
   @override
@@ -38,6 +41,14 @@ class _AppRootState extends State<AppRoot> {
     // 先开缓存库再 boot：boot 里恢复会话后会立刻用缓存分区读首页，
     // 库没就绪的话第一次冷启动（断网）会拿不到缓存。
     // 失败不影响启动，只是退化为纯在线。
+    // 通知服务初始化与缓存库并行：两者互不依赖，串行只会拉长首帧时间。
+    unawaited(_state.notifications.init());
+    _lifecycle = AppLifecycleListener(onResume: () {
+      if (_booted && _state.stage == SessionStage.ready) {
+        unawaited(_state.syncReminders());
+      }
+    });
+
     _state
         .initCache()
         .timeout(const Duration(seconds: 3), onTimeout: () {})
@@ -68,6 +79,7 @@ class _AppRootState extends State<AppRoot> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _state.removeListener(_onState);
     _toast.removeListener(_onToast);
     _state.dispose();

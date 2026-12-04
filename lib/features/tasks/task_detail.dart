@@ -206,13 +206,13 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
         estimateMinutes: int.tryParse(_estimate.text.trim()),
         clearEstimate: _estimate.text.trim().isEmpty,
       );
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _server = updated;
         _hydrate(updated);
         _saving = false;
       });
-      widget.state.bumpRevision();
       widget.toast.show('已保存');
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -257,13 +257,13 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
         'cancel' => await widget.state.api.cancel(s.id),
         _ => s,
       };
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _server = next;
         _hydrate(next);
         _transitioning = false;
       });
-      widget.state.bumpRevision();
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _transitioning = false);
@@ -284,7 +284,7 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
     if (ok != true) return;
     try {
       await widget.state.api.deleteTask(s.id, version: s.version);
-      widget.state.bumpRevision();
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       widget.toast.show('已移入回收站');
       Navigator.of(context).pop();

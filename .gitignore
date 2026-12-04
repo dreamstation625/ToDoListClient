@@ -58,3 +58,8 @@ package-lock.json
 # Android 构建产物
 /android/build/
 /android/.gradle/
+
+# Android 发布签名（含密码，绝不入库）
+/android/key.properties
+/android/*.jks
+/android/*.keystore

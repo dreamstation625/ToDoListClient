@@ -85,7 +85,7 @@ class _SettingsViewState extends State<SettingsView> {
         backgroundColor: c.surface,
         title: Text('切换实例？', style: Type.title(c)),
         content: Text(
-          '退出当前实例并清空本机缓存，下次需重新输入地址。',
+          '退出当前实例并移除本机提醒，下次需重新输入地址。',
           style: Type.small(c),
         ),
         actions: [
@@ -110,6 +110,7 @@ class _SettingsViewState extends State<SettingsView> {
     final pad = width >= 1200 ? Space.x9 : (width >= 700 ? Space.x6 : Space.x4);
     final meta = widget.state.meta;
     final account = widget.state.account;
+    final notifications = widget.state.notifications;
 
     return ListView(
       padding: EdgeInsets.fromLTRB(pad, Space.x8, pad, kBottomInset(context)),
@@ -214,6 +215,11 @@ class _SettingsViewState extends State<SettingsView> {
                 value: meta?.officePreview == true ? '可用' : '不支持，仅下载',
                 colors: c,
               ),
+              _InfoRow(
+                label: '本机通知',
+                value: _notificationStatusOf(widget.state),
+                colors: c,
+              ),
             ],
           ),
         ),
@@ -237,6 +243,38 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ),
         ),
+
+        if (notifications.available) ...[
+          const SizedBox(height: Space.x4),
+          Wrap(
+            spacing: Space.x2,
+            runSpacing: Space.x2,
+            children: [
+              if (!notifications.granted)
+                GhostButton(
+                  label: notifications.androidChannelBlocked ? '通知设置' : '允许通知',
+                  onTap: () async {
+                    await notifications.requestPermissions();
+                    if (mounted) await widget.state.syncReminders();
+                  },
+                ),
+              if (notifications.granted && notifications.supportsAndroidSettings &&
+                  !notifications.exactAlarmAllowed)
+                GhostButton(
+                  label: '允许准点提醒',
+                  onTap: () async {
+                    await notifications.requestExactAlarms();
+                    if (mounted) await widget.state.syncReminders();
+                  },
+                ),
+              if (notifications.granted)
+                GhostButton(
+                  label: widget.state.reminderSyncFailed ? '重试提醒同步' : '同步提醒',
+                  onTap: widget.state.syncReminders,
+                ),
+            ],
+          ),
+        ],
 
         const SizedBox(height: Space.x7),
         Wrap(
@@ -408,11 +446,18 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
-/// 可点的一行设置项。
-///
-/// 与 [_InfoRow] 同一套排版（左侧标签固定宽），区别是整行可点、
-/// 右侧有提示文字与箭头。做成和只读信息行一致的高度，列表看起来是
-/// 一整列而不是「两种控件拼在一起」。
+String _notificationStatusOf(AppState state) {
+  final n = state.notifications;
+  if (!n.available) return '不可用';
+  if (n.androidChannelBlocked) return '任务提醒渠道已关闭';
+  if (!n.granted) return '未授权';
+  if (state.reminderSyncFailed) return '未能更新提醒';
+  final count = state.scheduledCount;
+  final base = count > 0 ? '已排 $count 条' : '暂无待提醒';
+  return n.exactAlarmAllowed ? base : '$base（可能延后）';
+}
+
+/// 与 [_InfoRow] 同一套排版，但整行可点。
 class _SettingRow extends StatefulWidget {
   const _SettingRow({
     required this.label,

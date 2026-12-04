@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
@@ -102,6 +104,13 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     }
   }
 
+  Future<void> _refresh() async {
+    await _load();
+    if (mounted && _error == null && !widget.state.showingCache) {
+      unawaited(widget.state.syncReminders());
+    }
+  }
+
   /// 把「离线且没有缓存」翻译成用户能理解的一句话。
   ///
   /// 原始异常是 `SocketException: ...`，对用户毫无意义；而直接说
@@ -121,13 +130,13 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
       final next = item.task.status == TaskStatus.completed
           ? await widget.state.api.reopen(item.task.id)
           : await widget.state.api.complete(item.task.id);
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       // 就地替换，不整页刷新：列表闪一下会让人怀疑「是不是漏了一条」。
       setState(() {
         _day = _replaceTask(_day!, next);
         _pendingId = null;
       });
-      widget.state.bumpRevision();
       if (next.status == TaskStatus.completed) {
         widget.toast.show('完成');
       }
@@ -182,6 +191,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
         to: todayIso(),
         taskIds: day.carriedOver.map((e) => e.task.id).toList(),
       );
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _day = next;
@@ -215,7 +225,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     final pad = _pagePadding(width);
 
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _refresh,
       color: c.ink,
       backgroundColor: c.surface,
       child: CustomScrollView(
@@ -246,7 +256,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
               sliver: SliverToBoxAdapter(
                 child: _OfflineBanner(
                   syncedAt: widget.state.lastSyncedAt,
-                  onRetry: _load,
+                  onRetry: _refresh,
                 ),
               ),
             ),

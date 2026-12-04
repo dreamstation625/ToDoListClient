@@ -1,8 +1,25 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// 读取发布签名配置。
+//
+// key.properties 不入库（含密码），仓库里只有 .example 模板。
+// 文件不存在时返回空，构建会退回 debug 签名并给出警告——
+// 这样没有 keystore 的机器（比如 CI 上只跑测试）仍然能构建，
+// 但产出的包不能用于发布。静默用 debug 签名发布是最坏的情况：
+// 装得上、能运行，只是升级时签名不一致，用户必须卸载重装。
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+val hasReleaseKeystore = keystorePropertiesFile.exists()
+if (hasReleaseKeystore) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
 kotlin {
@@ -15,7 +32,9 @@ kotlin {
 
 android {
     namespace = "com.dreamstation625.todolistclient"
-    compileSdk = flutter.compileSdkVersion
+    // 钉住 37：flutter_local_notifications 要求依赖方编译到 API 37+，
+    // 而 Flutter 3.50 默认给的是 36。本机已装 android-37.0。
+    compileSdk = 37
     // 钉住 NDK 版本而不是跟 flutter.ndkVersion。
     //
     // 本机 SDK 里 28.2.13676358 是个空壳目录（没有 source.properties），
@@ -27,6 +46,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+        // flutter_local_notifications 用了 java.time，而 API 26 以下没有。
+        // 不开 desugar 时 AAR 元数据检查直接拒绝构建；开了之后这些 API
+        // 由库自带实现，能在 minSdk 23 上跑。
+        isCoreLibraryDesugaringEnabled = true
     }
 
     defaultConfig {
@@ -40,15 +63,41 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                // rootProject.file 而不是 file：storeFile 是相对 android/ 写的，
+                // 而 file() 在 app 模块里会相对 app/ 解析，指到 android/app/ 去。
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                // 没有 keystore 时退回 debug 签名，并明确警告。
+                logger.warn(
+                    "⚠️ 未找到 android/key.properties，release 包将使用 debug 签名，" +
+                    "不能用于发布。请参照 key.properties.example 配置。"
+                )
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // core library desugaring 的实现库。flutter_local_notifications 用了
+    // java.time，API 26 以下没有这些类，靠它补上。
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

@@ -89,12 +89,12 @@ class _TrashPageState extends State<TrashPage> {
     setState(() => _busyId = t.id);
     try {
       await widget.state.api.restoreTrashed(t.id);
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _items = _items.where((x) => x.id != t.id).toList();
         _total = (_total - 1).clamp(0, 1 << 30);
       });
-      widget.state.bumpRevision();
       widget.toast.show('已恢复');
     } on ApiException catch (e) {
       if (!mounted) return;

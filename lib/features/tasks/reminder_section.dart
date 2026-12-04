@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
@@ -88,6 +90,7 @@ class _ReminderSectionState extends State<ReminderSection> {
         atLocal: input.atLocal,
         enabled: input.enabled,
       );
+      unawaited(widget.state.syncReminders());
       if (!mounted) return;
       widget.toast.show('已添加提醒');
       await _load();
@@ -115,6 +118,7 @@ class _ReminderSectionState extends State<ReminderSection> {
         atLocal: input.atLocal,
         enabled: input.enabled,
       );
+      unawaited(widget.state.syncReminders());
       if (!mounted) return;
       await _load();
     } on ApiException catch (e) {
@@ -143,6 +147,7 @@ class _ReminderSectionState extends State<ReminderSection> {
         atLocal: r.atLocal,
         enabled: !r.enabled,
       );
+      unawaited(widget.state.syncReminders());
       if (!mounted) return;
       await _load();
     } on ApiException catch (e) {
@@ -161,6 +166,7 @@ class _ReminderSectionState extends State<ReminderSection> {
     setState(() => _busyId = r.id);
     try {
       await widget.state.api.deleteReminder(r.id, version: r.version);
+      unawaited(widget.state.syncReminders());
       if (!mounted) return;
       setState(() => _items = _items.where((x) => x.id != r.id).toList());
       widget.toast.show('已删除提醒');

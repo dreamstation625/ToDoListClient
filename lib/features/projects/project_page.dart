@@ -137,12 +137,12 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
       final next = task.status == TaskStatus.completed
           ? await widget.state.api.reopen(task.id)
           : await widget.state.api.complete(task.id);
+      widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _tasks = _tasks.map((t) => t.id == task.id ? next : t).toList();
         _pendingId = null;
       });
-      widget.state.bumpRevision();
       if (next.status == TaskStatus.completed) widget.toast.show('完成');
     } catch (e) {
       if (!mounted) return;

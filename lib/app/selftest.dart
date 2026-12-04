@@ -5,6 +5,7 @@ import 'dart:io';
 import '../data/api.dart';
 import '../data/cache_db.dart';
 import '../data/api_client.dart';
+import '../data/local_store.dart';
 import '../data/models.dart';
 import '../platform/notification_service.dart';
 
@@ -279,6 +280,33 @@ class SelfTest {
           };
         } finally {
           notifications.dispose();
+        }
+      });
+
+      await _step('secure-store', () async {
+        // 验证会话凭据能真的落盘并读回。
+        //
+        // 为什么单列一步：`cache` 那步只测 SQLite（明文缓存），而会话是走
+        // flutter_secure_storage 的加密存储，两者是两套原生实现。
+        // 11.x 大版本升级换掉了加密后端与参数（`encryptedSharedPreferences`
+        // 被移除），这类改动编译能过、单元测试也能过，只有真正在目标机落盘
+        // 才暴露问题——表现是「每次启动都要重新登录」。
+        final store = LocalStore();
+        const base = 'selftest://secure-probe';
+        const user = 'probe';
+        try {
+          await store.saveSession(base, user, {'cookie': 'probe-中文-1', 'csrf': 'x'});
+          final back = await store.readSession(base, user);
+          _expect(back != null, '安全存储读不回来');
+          _expect(back!['cookie'] == 'probe-中文-1', '读回内容不一致：${back['cookie']}');
+
+          // 新实例：确认不是同一份内存缓存糊弄过去的。
+          final fresh = LocalStore();
+          final back2 = await fresh.readSession(base, user);
+          _expect(back2 != null, '新实例读不到安全存储');
+          return {'roundtrip': true};
+        } finally {
+          await store.clearSession(base, user);
         }
       });
 

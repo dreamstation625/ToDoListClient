@@ -16,11 +16,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 活动实例，切换后原实例的数据立即不再显示。所以会话按
 /// 「归一化地址 + 账号」为键，不是全局一份。
 class LocalStore {
+  // 11.x 起 Android 侧一律走加密实现，`encryptedSharedPreferences` 参数已被
+  // 移除（传了直接编译不过）。这里不再显式配置，用默认值即可。
   LocalStore({FlutterSecureStorage? secure, SharedPreferences? prefs})
-      : _secure = secure ??
-            const FlutterSecureStorage(
-              aOptions: AndroidOptions(encryptedSharedPreferences: true),
-            ),
+      : _secure = secure ?? const FlutterSecureStorage(),
         _prefs = prefs;
 
   final FlutterSecureStorage _secure;

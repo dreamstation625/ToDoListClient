@@ -18,7 +18,7 @@ dependencies:
   http: ^1.2.2
 
   # 安全存储：会话 Cookie 与 CSRF 令牌不能明文落盘。
-  flutter_secure_storage: ^9.2.2
+  flutter_secure_storage: 11.2.0
 
   # 本地缓存与界面偏好。断网时要能读已同步内容。
   shared_preferences: ^2.3.3
@@ -31,6 +31,7 @@ dependencies:
   path_provider: ^2.1.6
   flutter_local_notifications: ^23.0.4
   timezone: ^0.11.2
+  file_picker: 13.4.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

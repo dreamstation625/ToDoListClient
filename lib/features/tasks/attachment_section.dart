@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -86,17 +87,46 @@ class _AttachmentSectionState extends State<AttachmentSection> {
     }
   }
 
+  /// 从系统文件选择器挑一个文件上传。
+  ///
+  /// 用 `pickFiles` 返回的 `XFile` 读字节，不依赖本地路径：Android 上
+  /// content:// 拿不到真实路径，Windows 上临时文件还要自己清理。
+  /// 走 `readAsBytes()` 三端一致。
+  Future<void> _pickAndUpload() async {
+    if (_uploading) return;
+    const limitBytes = 32 * 1024 * 1024;
+    List<PlatformFile> picked;
+    try {
+      picked = await FilePicker.pickFiles();
+    } on PlatformException catch (e) {
+      widget.toast.error('打不开文件选择器：${e.message ?? e.code}');
+      return;
+    }
+    if (picked.isEmpty) return;
+
+    final file = picked.first;
+    final Uint8List bytes;
+    try {
+      bytes = await file.xFile.readAsBytes();
+    } catch (e) {
+      widget.toast.error('读不到文件内容');
+      return;
+    }
+    if (bytes.isEmpty) {
+      widget.toast.show('这个文件是空的');
+      return;
+    }
+    if (bytes.length > limitBytes) {
+      widget.toast.error('文件超过 32 MB，请先压缩');
+      return;
+    }
+    await _upload(file.name, bytes);
+  }
+
   /// 上传一段文本作为 `.md` 附件。
   ///
-  /// 现状说明（写在这里而不是藏着）：系统文件选择器需要 `file_picker`
-  /// 插件，新增插件会同时改动三端构建配置，iOS 还要补 Info.plist
-  /// 权限声明。当前没有 iOS 环境可验证，贸然加插件会让已经跑通的
-  /// Windows/Android 构建链一起变风险。
-  ///
-  /// 所以这一版先提供「把剪贴板内容存成附件」——入口文案就写这个，
-  /// 不假装是选任意文件。它完整走通了 multipart 上传 → 列表 → 下载 →
-  /// 删除这条链路，等 file_picker 进来时只需替换取字节那一步，
-  /// UI 与错误处理都不用动。
+  /// 保留这个入口是因为它有用：从别处复制一段内容存成附件，比先存成
+  /// 文件再选文件快。两个入口并存，按钮文案各自说清来源。
   Future<void> _uploadFromClipboard() async {
     if (_uploading) return;
     final text = await Clipboard.getData(Clipboard.kTextPlain);
@@ -237,10 +267,20 @@ class _AttachmentSectionState extends State<AttachmentSection> {
                 ],
               )
             else
-              _LinkButton(
-                label: '存入剪贴板内容',
-                icon: Icons.content_paste_rounded,
-                onTap: _uploadFromClipboard,
+              Row(
+                children: [
+                  _LinkButton(
+                    label: '添加文件',
+                    icon: Icons.attach_file_rounded,
+                    onTap: _pickAndUpload,
+                  ),
+                  const SizedBox(width: Space.x3),
+                  _LinkButton(
+                    label: '存入剪贴板内容',
+                    icon: Icons.content_paste_rounded,
+                    onTap: _uploadFromClipboard,
+                  ),
+                ],
               ),
           ],
         ),

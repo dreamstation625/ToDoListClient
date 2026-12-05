@@ -11,6 +11,17 @@ import 'package:todolistclient/platform/device_calendar.dart';
 void main() {
   const tz = 'Asia/Shanghai';
 
+  /// 固定时钟。
+  ///
+  /// 同步窗口是「从今天起 30 天」，而下面的样本都围绕 2026-12-04 写死。
+  /// 不注入时钟就会随真实日期漂移：过了 2026-12-04，这些样本全部落到窗口外，
+  /// 同步什么都不建，断言 `created == 1` 变成 `0` 而失败。
+  ///
+  /// 这组测试在 2026-12-05 就真的这么挂了——前一天还是全绿。
+  /// CalendarSync 本来就接受 `now` 注入，只是测试没用，这里补上。
+  final fixedNow = DateTime(2026, 12, 4, 9);
+  DateTime clock() => fixedNow;
+
   Task task({
     required String id,
     required String title,
@@ -219,6 +230,7 @@ void main() {
         calendar: calendar,
         calendarName: '待办 · test',
         timeZone: tz,
+        now: clock,
       );
       final tasks = [
         task(
@@ -247,6 +259,7 @@ void main() {
         calendar: calendar,
         calendarName: '待办 · test',
         timeZone: tz,
+        now: clock,
       );
       final tasks = [
         task(
@@ -275,6 +288,7 @@ void main() {
         calendar: calendar,
         calendarName: '待办 · test',
         timeZone: tz,
+        now: clock,
       );
       final tasks = [
         task(
@@ -300,6 +314,7 @@ void main() {
         calendar: calendar,
         calendarName: '待办 · test',
         timeZone: tz,
+        now: clock,
       );
       await sync.run([
         task(
@@ -323,6 +338,7 @@ void main() {
         calendar: calendar,
         calendarName: '待办 · test',
         timeZone: tz,
+        now: clock,
       );
       final report = await sync.run([
         task(
@@ -342,6 +358,7 @@ void main() {
         calendar: calendar,
         calendarName: '待办 · test',
         timeZone: tz,
+        now: clock,
       );
       final report = await sync.run([
         task(

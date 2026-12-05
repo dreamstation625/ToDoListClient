@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/app_state.dart';
 import '../../app/toast.dart';
@@ -142,6 +146,62 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         '${stamp.hour.toString().padLeft(2, '0')}'
         '${stamp.minute.toString().padLeft(2, '0')}.md';
     await _upload(name, content.codeUnits);
+  }
+
+  /// 预览：按状态分流，拉字节到临时文件再用系统默认程序打开。
+  ///
+  /// 为什么不直接把预览 URL 交给浏览器：`/attachments/{id}/preview` 走
+  /// `requireAuth`，靠会话 Cookie 鉴权。系统浏览器没有这份 Cookie，
+  /// 打开就是 401。所以必须由客户端自己带着会话把字节取回来。
+  ///
+  /// 为什么落到临时文件：三端都没有内置 PDF 渲染器，硬塞一个 WebView 会
+  /// 引入又一层依赖与平台差异；交给系统默认程序最稳，Windows 用关联的
+  /// 阅读器、Android 用系统 PDF 组件、iOS 用 QuickLook。
+  Future<void> _openPreview(Attachment a) async {
+    if (!a.canPreview) {
+      // 走到这里说明按钮状态和实际不同步，给一句解释而不是静默失败。
+      widget.toast.show(
+        a.previewState == PreviewState.pending ? '还在转换，稍后再试' : '这个文件不支持预览',
+      );
+      return;
+    }
+    if (_busyId != null) return;
+    setState(() => _busyId = a.id);
+    try {
+      final bytes = await widget.state.api.downloadPreview(a.id);
+      if (!mounted) return;
+      if (bytes.isEmpty) {
+        widget.toast.error('预览内容为空');
+        return;
+      }
+
+      // 文件名带上附件名，阅读器标题栏才看得懂；同时避免同名互相覆盖。
+      final dir = await getTemporaryDirectory();
+      final safe = a.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final file = File('${dir.path}${Platform.pathSeparator}preview-$safe');
+      await file.writeAsBytes(bytes, flush: true);
+
+      final ok = await launchUrl(
+        Uri.file(file.path),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        widget.toast.error('没有能打开该类型文件的应用');
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isUnauthorized) {
+        await widget.state.handleUnauthorized();
+        return;
+      }
+      widget.toast.error(e.status == 415 ? '该格式不支持预览' : e.message);
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error('打开预览失败：$e');
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
   }
 
   Future<void> _upload(String filename, List<int> bytes) async {
@@ -319,6 +379,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
               busy: _busyId == a.id,
               api: widget.state.api,
               onDelete: () => _delete(a),
+              onPreview: () => _openPreview(a),
               onCopyLink: () {
                 Clipboard.setData(
                   ClipboardData(text: widget.state.api.absoluteUrl(a.url)),
@@ -338,6 +399,7 @@ class _AttachmentRow extends StatefulWidget {
     required this.api,
     required this.onDelete,
     required this.onCopyLink,
+    required this.onPreview,
   });
 
   final Attachment item;
@@ -345,6 +407,7 @@ class _AttachmentRow extends StatefulWidget {
   final dynamic api;
   final VoidCallback onDelete;
   final VoidCallback onCopyLink;
+  final VoidCallback onPreview;
 
   @override
   State<_AttachmentRow> createState() => _AttachmentRowState();
@@ -416,6 +479,12 @@ class _AttachmentRowState extends State<_AttachmentRow> {
                 duration: Motion.hover,
                 child: Row(
                   children: [
+                    if (widget.item.canPreview)
+                      _MiniAction(
+                        icon: Icons.visibility_outlined,
+                        tooltip: '预览',
+                        onTap: () => widget.onPreview(),
+                      ),
                     _MiniAction(
                       icon: Icons.link_rounded,
                       tooltip: '复制链接',

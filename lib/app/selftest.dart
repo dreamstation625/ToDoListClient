@@ -8,6 +8,7 @@ import '../data/api_client.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
 import '../platform/notification_service.dart';
+import 'docx_sample.dart';
 
 /// 无人值守自检。
 ///
@@ -180,6 +181,94 @@ class SelfTest {
           final after = await api.attachments(task.id);
           _expect(after.isEmpty, '删除后列表里还有附件');
           return {'id': up.id, 'size': up.sizeBytes, 'preview': up.previewState.wire};
+        } finally {
+          await _discard(api, task.id);
+        }
+      });
+
+      await _step('office-preview', () async {
+        // Office 预览按实例能力分支，两条路径都要能跑通。
+        //
+        // 为什么写成分支而不是断言「必须 ready」：有没有 LibreOffice 都是
+        // 正确状态，只有实例自己知道走哪条。写死 ready，在没装转换器的
+        // 机器上必然误报；写死 unsupported，装了转换器的机器上又测不出东西。
+        // 所以由 meta.officePreview 决定预期，脚本照答。
+        final meta = await api.meta();
+        final task = await api.createTask(title: '自检 Office 预览载体，可忽略');
+        try {
+          // 最小合法 docx：结构必须对，LibreOffice 才肯打开。
+          // 服务端只看扩展名决定走不走转换，但转换器本身会校验归档，
+          // 所以样本不能用「改名的空文件」充数。
+          final docx = minimalDocx('自检样本：用于验证 Office 转换链路');
+          final up = await api.uploadAttachment(
+            task.id,
+            filename: 'selftest.docx',
+            bytes: docx,
+          );
+          _expect(up.id.isNotEmpty, '上传 docx 失败');
+
+          if (!meta.officePreview) {
+            // 无转换器：允许 unsupported，且不得给出 previewUrl。
+            _expect(
+              up.previewState == PreviewState.unsupported ||
+                  up.previewState == PreviewState.pending,
+              '无转换器时状态应为 unsupported，实际 ${up.previewState.wire}',
+            );
+            _expect(up.previewUrl == null, '无转换器却给了 previewUrl');
+            await api.deleteAttachment(up.id);
+            return {
+              'officePreview': false,
+              'state': up.previewState.wire,
+              'branch': 'degraded',
+            };
+          }
+
+          // 有转换器：等异步转换完成再取预览。
+          //
+          // 上传只返回 pending，转换在服务端后台跑（首次要起 LibreOffice
+          // 并初始化用户配置，实测 22 秒起步）。所以这里必须轮询而不是
+          // 只看上传响应。
+          //
+          // 90 次 × 1 秒 = 90 秒上限：贴着服务端单次转换超时（130 秒）
+          // 与首次启动开销留出的余量。轮询过程中列表接口还会对卡住的
+          // pending 重新触发转换，进程中途重启也能自愈。
+          Attachment? ready;
+          for (var i = 0; i < 90; i++) {
+            final list = await api.attachments(task.id);
+            ready = list.firstWhere(
+              (a) => a.id == up.id,
+              orElse: () => up,
+            );
+            if (ready.previewState == PreviewState.ready ||
+                ready.previewState == PreviewState.failed) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(seconds: 1));
+          }
+          _expect(
+            ready!.previewState == PreviewState.ready,
+            '转换未就绪，最终状态 ${ready.previewState.wire}',
+          );
+          _expect(ready.previewUrl != null, 'ready 却无 previewUrl');
+
+          final pdf = await api.downloadPreview(up.id);
+          _expect(pdf.isNotEmpty, '预览内容是空的');
+          // PDF 魔数：能挡住「返回了一段 HTML 错误页却报 200」。
+          _expect(
+            pdf.length >= 5 &&
+                pdf[0] == 0x25 &&
+                pdf[1] == 0x50 &&
+                pdf[2] == 0x44 &&
+                pdf[3] == 0x46,
+            '预览产物不是 PDF',
+          );
+          await api.deleteAttachment(up.id);
+          return {
+            'officePreview': true,
+            'state': ready.previewState.wire,
+            'pdfBytes': pdf.length,
+            'branch': 'converted',
+          };
         } finally {
           await _discard(api, task.id);
         }

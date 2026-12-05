@@ -812,6 +812,19 @@ class Api {
     return r.bytes ?? const [];
   }
 
+  /// 下载预览产物（Office 文件是转换后的 PDF，图片等是原文件）。
+  ///
+  /// 与 [downloadAttachment] 分开是因为两者端点不同、失败语义也不同：
+  /// 预览在格式不支持时返回 415，原件下载不会。
+  Future<List<int>> downloadPreview(String id) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/attachments/$id/preview',
+      raw: true,
+    );
+    return r.bytes ?? const [];
+  }
+
   /// 把相对路径（`/api/v1/attachments/xxx`）拼成可直接请求的绝对地址。
   ///
   /// 后端刻意返回相对路径，这样实例挂在反代子路径下也能工作。

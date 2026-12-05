@@ -1,22 +1,46 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:pdfx/pdfx.dart';
 
 import '../../app/app_state.dart';
 import '../../app/toast.dart';
 import '../../app/home_shell.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
+import '../../data/models.dart';
 import '../features/connect/connect_page.dart';
 import '../features/connect/login_page.dart';
+import '../features/tasks/attachment_preview.dart';
 
 /// 根组件。
 ///
 /// 只做三件事：按 [AppState.stage] 选界面、按主题模式提供主题、
 /// 把轻提示挂在最上层。业务逻辑一律不写在这里。
 class AppRoot extends StatefulWidget {
-  const AppRoot({super.key});
+  const AppRoot({
+    super.key,
+    this.demoBase,
+    this.demoUser,
+    this.demoPass,
+    this.demoReport,
+  });
+
+  /// 预览演示的四个参数，全部为 null 表示正常运行。
+  ///
+  /// 只在 `--preview-demo` 且参数齐全时非空（见 main.dart）。
+  /// 不设默认值：凭据和测试机地址不该有「默认」这种东西。
+  final String? demoBase;
+  final String? demoUser;
+  final String? demoPass;
+  final String? demoReport;
+
+  bool get previewDemo => demoBase != null;
 
   @override
   State<AppRoot> createState() => _AppRootState();
@@ -25,6 +49,8 @@ class AppRoot extends StatefulWidget {
 class _AppRootState extends State<AppRoot> {
   final _state = AppState();
   final _toast = ToastCenter();
+  /// 见 build 里的说明：拿到 MaterialApp 内部的 Navigator。
+  final _navKey = GlobalKey<NavigatorState>();
   late final AppLifecycleListener _lifecycle;
   bool _booted = false;
 
@@ -69,6 +95,171 @@ class _AppRootState extends State<AppRoot> {
         });
     _state.addListener(_onState);
     _toast.addListener(_onToast);
+    if (widget.previewDemo) unawaited(_runPreviewDemo());
+  }
+
+  /// 预览演示：连上指定实例，取一条可预览的附件并弹窗。
+  ///
+  /// 这是**验证工具**，不是产品功能：Office 预览要过 pdfx → pdfium，
+  /// 而那条路在命令行自检里走不通（自检刻意不建 Flutter 引擎，
+  /// openData 会抛 null check，但那是没引擎、不是 pdfium 坏了）。
+  /// 只有真窗口能验，所以留一个开关让它可以脚本化重跑。
+  ///
+  /// 地址、账号、报告路径全部来自启动参数，不写死在代码里：
+  /// 演示模式虽只用于测试机，但凭据一旦写进代码，哪天被打进正式包
+  /// 就是实打实的隐患。
+  Future<void> _runPreviewDemo() async {
+    final base = widget.demoBase!;
+    final user = widget.demoUser!;
+    final pass = widget.demoPass!;
+    final reportPath = widget.demoReport!;
+    // 分阶段落盘，而不是只靠 debugPrint。
+    //
+    // release 包里 debugPrint 的输出不进控制台（也没有控制台可进），
+    // 一旦某步卡住，只能看到「进程在跑但没结果」，分不清卡在连接、
+    // 登录、拉列表还是渲染。写进文件，停在哪一步一目了然。
+    Future<void> stage(String s) async {
+      try {
+        await File('$reportPath.stage').writeAsString(s);
+      } catch (_) {}
+    }
+
+    final report = <String, Object?>{};
+    try {
+      await stage('wait-boot');
+      // 等 boot 恢复完保存的会话，再强制切到指定实例。
+      //
+      // 不能只判「地址为空才连接」：boot 会把上次用的地址读回来，
+      // 于是条件永远不成立，演示实际连的是**上一次保存的实例**
+      // ——在测试机上那就是公网实例、真实用户数据。这一条踩过：
+      // 一直预览出别人的图片，自己造的样本根本没碰到。
+      for (var i = 0; i < 40 && !_booted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+      await stage('connect $base');
+      await _state.connect(base);
+      await stage('login stage=${_state.stage.name}');
+      if (_state.stage != SessionStage.ready) {
+        await _state.login(user, pass);
+      }
+      await stage('ready base=${_state.baseUrl?.value}');
+
+      final page = await _state.api.tasks();
+      await stage('tasks=${page.items.length}');
+
+      // 优先挑 Office 附件：它走 pdfium，是最容易缺库失败的一段；
+      // 图片走 Flutter 自带解码，出错概率低得多。要验就先验难的。
+      Attachment? pick;
+      for (final t in page.items) {
+        final list = await _state.api.attachments(t.id);
+        for (final a in list) {
+          if (a.canPreview && previewKindOf(a.name) == PreviewKind.pdf) {
+            pick = a;
+            break;
+          }
+        }
+        if (pick != null) break;
+      }
+      if (pick == null) {
+        for (final t in page.items) {
+          final list = await _state.api.attachments(t.id);
+          for (final a in list) {
+            if (a.canPreview &&
+                previewKindOf(a.name) != PreviewKind.unsupported) {
+              pick = a;
+              break;
+            }
+          }
+          if (pick != null) break;
+        }
+      }
+      if (pick == null) {
+        report['error'] = '没有可预览的附件';
+        await File(reportPath).writeAsString(jsonEncode(report));
+        return;
+      }
+
+      await stage('fetch ${pick.name}');
+      final bytes = await _state.api.downloadPreview(pick.id);
+      if (!mounted) return;
+      final kind = previewKindOf(pick.name);
+      report['name'] = pick.name;
+      report['kind'] = kind.name;
+      report['bytes'] = bytes.length;
+
+      // 先单独跑一遍渲染再弹窗：报告落盘后，即使弹窗交互卡住也不影响结论。
+      await stage('render');
+      if (kind == PreviewKind.pdf) {
+        try {
+          final doc = await PdfDocument.openData(Uint8List.fromList(bytes));
+          report['pages'] = doc.pagesCount;
+          report['render'] = 'ok';
+          await doc.close();
+        } catch (e) {
+          report['render'] = 'failed';
+          report['error'] = '$e';
+        }
+      } else {
+        try {
+          final codec = await ui.instantiateImageCodec(Uint8List.fromList(bytes));
+          final frame = await codec.getNextFrame();
+          report['render'] = 'ok';
+          report['width'] = frame.image.width;
+          report['height'] = frame.image.height;
+          frame.image.dispose();
+        } catch (e) {
+          report['render'] = 'failed';
+          report['error'] = '$e';
+        }
+      }
+      await File(reportPath).writeAsString(jsonEncode(report));
+      await stage('done ${report['render']}');
+
+      // 等首帧再弹窗。
+      //
+      // initState 里直接 showDialog 会拿到还没挂到树上的 context：
+      // Navigator 找不到，抛「Null check operator used on a null value」，
+      // 而这个错和渲染无关——报告已经写完了，看着像渲染失败，实际只是
+      // 弹窗时机太早。等一帧，让 Navigator 就位。
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final nav = _navKey.currentState;
+      final navCtx = nav?.context;
+      if (nav == null || navCtx == null || !navCtx.mounted) {
+        await stage('no-navigator');
+        return;
+      }
+      final chosen = pick;
+      // 必须用 Navigator 的 context，不能用 AppRoot 的。
+      //
+      // DialogRoute 构造时会取 MaterialLocalizations.of(context)，而
+      // MaterialApp 才是注册 localizationsDelegates 的地方。AppRoot 的
+      // context 在 MaterialApp **之上**，那里没有 MaterialLocalizations，
+      // 于是抛「Null check operator used on a null value」——报错完全不提
+      // 本地化，只给一个空指针，极难定位。
+      //
+      // nav.context 在 MaterialApp 内部，既有 Navigator 也有本地化。
+      await nav.push(
+        DialogRoute<void>(
+          context: navCtx,
+          builder: (_) => AttachmentPreviewDialog(
+            title: chosen.name,
+            bytes: Uint8List.fromList(bytes),
+            kind: kind,
+          ),
+        ),
+      );
+    } catch (e, st) {
+      // 把堆栈也带上。只写 `$e` 时，「Null check operator used on a null
+      // value」这种消息完全不指位置，等于没报错——之前就在这一步反复
+      // 空转了好几轮，因为看不出是哪一行。
+      report['error'] = '$e';
+      report['stack'] = st.toString().split('\n').take(12).join(' | ');
+      try {
+        await stage('failed $e @ $st');
+        await File(reportPath).writeAsString(jsonEncode(report));
+      } catch (_) {}
+    }
   }
 
   void _onState() {
@@ -93,6 +284,16 @@ class _AppRootState extends State<AppRoot> {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: '待办',
+      // navigatorKey 有两个用处，缺一不可：
+      //
+      // 1. 让在 MaterialApp 之外拿到的 context 也能弹窗。AppRoot 的
+      //    context 在 MaterialApp **之上**，而 Navigator 在 MaterialApp
+      //    内部——`Navigator.of(该 context)` 返回 null，showDialog 直接抛
+      //    「Null check operator used on a null value」。这不是本地化问题，
+      //    是找不到 Navigator。
+      // 2. 启动期（initState 之后、首帧之前）就能定位到 Navigator，
+      //    演示与引导类逻辑不用赌首帧时机。
+      navigatorKey: _navKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.build(Brightness.light),
       darkTheme: AppTheme.build(Brightness.dark),

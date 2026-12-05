@@ -1,10 +1,6 @@
-import 'dart:io';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/app_state.dart';
 import '../../app/toast.dart';
@@ -12,6 +8,7 @@ import '../../data/api_client.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
+import 'attachment_preview.dart';
 
 /// 任务附件区。
 ///
@@ -148,15 +145,18 @@ class _AttachmentSectionState extends State<AttachmentSection> {
     await _upload(name, content.codeUnits);
   }
 
-  /// 预览：按状态分流，拉字节到临时文件再用系统默认程序打开。
+  /// 预览：取回字节后在应用内弹层展示。
   ///
-  /// 为什么不直接把预览 URL 交给浏览器：`/attachments/{id}/preview` 走
-  /// `requireAuth`，靠会话 Cookie 鉴权。系统浏览器没有这份 Cookie，
+  /// 为什么不把预览 URL 交给浏览器：`/attachments/{id}/preview` 走
+  /// `requireAuth`，靠会话 Cookie 鉴权，系统浏览器没有这份 Cookie，
   /// 打开就是 401。所以必须由客户端自己带着会话把字节取回来。
   ///
-  /// 为什么落到临时文件：三端都没有内置 PDF 渲染器，硬塞一个 WebView 会
-  /// 引入又一层依赖与平台差异；交给系统默认程序最稳，Windows 用关联的
-  /// 阅读器、Android 用系统 PDF 组件、iOS 用 QuickLook。
+  /// 为什么不再落临时文件交给系统程序：那样用户看到的是另一个应用弹出来，
+  /// 文件还留在磁盘上，观感就是「下载」而不是「预览」。现在直接渲染，
+  /// 关掉即结束，不留痕迹。
+  ///
+  /// Office 文件这里拿到的其实是 PDF（服务端转好的），所以渲染方式要按
+  /// 原文件名判断，不能看 mediaType——docx 的 mediaType 仍是 docx 那一串。
   Future<void> _openPreview(Attachment a) async {
     if (!a.canPreview) {
       // 走到这里说明按钮状态和实际不同步，给一句解释而不是静默失败。
@@ -175,20 +175,18 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         return;
       }
 
-      // 文件名带上附件名，阅读器标题栏才看得懂；同时避免同名互相覆盖。
-      final dir = await getTemporaryDirectory();
-      final safe = a.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-      final file = File('${dir.path}${Platform.pathSeparator}preview-$safe');
-      await file.writeAsBytes(bytes, flush: true);
-
-      final ok = await launchUrl(
-        Uri.file(file.path),
-        mode: LaunchMode.externalApplication,
+      await showDialog<void>(
+        context: context,
+        // 点遮罩与系统返回键都能关掉。
+        barrierDismissible: true,
+        builder: (_) => AttachmentPreviewDialog(
+          title: a.name,
+          // api 层返回 List<int>，渲染层要 Uint8List 才能直接喂给
+          // Image.memory 与 pdfx（两者都不接受普通 List）。
+          bytes: Uint8List.fromList(bytes),
+          kind: previewKindOf(a.name),
+        ),
       );
-      if (!mounted) return;
-      if (!ok) {
-        widget.toast.error('没有能打开该类型文件的应用');
-      }
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {

@@ -262,6 +262,18 @@ class SelfTest {
                 pdf[3] == 0x46,
             '预览产物不是 PDF',
           );
+
+          // 这里不能调 PdfDocument.openData 来验渲染。
+          //
+          // 自检刻意不调 ensureInitialized，走纯 Dart 路径（见 main.dart 顶部
+          // 注释），而 pdfx 在 Windows 上是 MethodChannel 实现：没有引擎绑定时
+          // invokeMethod 返回 null，于是抛「Null check operator used on a
+          // null value」。试过，确实在这里失败——但这不是 pdfium 坏了，
+          // 而是这个进程里根本没有 Flutter 引擎。
+          //
+          // 所以自检只保证「服务端回的是合法 PDF」；渲染要另用真窗口验证，
+          // 不能拿这条命令行路径冒充。
+
           await api.deleteAttachment(up.id);
           return {
             'officePreview': true,

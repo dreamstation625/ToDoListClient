@@ -30,45 +30,50 @@ class TaskDetailSheet extends StatefulWidget {
     required this.state,
     required this.toast,
     required this.taskId,
+    this.fullPage = false,
   });
 
   final AppState state;
   final ToastCenter toast;
   final String taskId;
 
+  /// 是否作为压栈整页渲染。
+  ///
+  /// 为 true 时铺满窗口、不画圆角边框，并把「关闭」换成返回箭头。
+  /// 默认 false 保留弹窗形态，万一要回退不必改调用点。
+  final bool fullPage;
+
+  /// 打开任务详情。
+  ///
+  /// 压栈成整页，不再是弹窗 / 底部抽屉。三条理由：
+  ///
+  /// 1. 弹窗在宽屏被 640px 卡住，而正文、附件、工时这些内容本来就宽，
+  ///    挤在窄栏里要反复滚动；整页能按窗口宽排版。
+  /// 2. 详情里有「打开附件预览」这类再往下钻的动作，弹窗里叠弹层越叠越乱，
+  ///    压栈天然有层级。
+  /// 3. 返回交给路由栈：系统返回键、Esc、返回按钮行为一致。
+  ///
+  /// 调用点不用改：入口仍是 `TaskDetailSheet.show(...)`。
   static Future<void> show(
     BuildContext context,
     AppState state,
     ToastCenter toast,
     String taskId,
   ) {
-    final wide = MediaQuery.sizeOf(context).width >= 900;
-    if (wide) {
-      return showDialog<void>(
-        context: context,
-        barrierColor: AppTheme.of(context).colors.scrim,
-        builder: (_) => Dialog(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          insetPadding: const EdgeInsets.all(Space.x6),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 640, maxHeight: 760),
-            child: TaskDetailSheet(state: state, toast: toast, taskId: taskId),
-          ),
+    return Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: Motion.page,
+        reverseTransitionDuration: Motion.page,
+        pageBuilder: (_, __, ___) => TaskDetailSheet(
+          state: state,
+          toast: toast,
+          taskId: taskId,
+          fullPage: true,
         ),
-      );
-    }
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      // 不套 DraggableScrollableSheet：它要求内部用它的 scrollController，
-      // 而详情里的正文与标题都是独立的可滚动/多行控件，两者抢手势的结果是
-      // 弹层既拖不动、内部也滚不顺。固定高度的底部抽屉在这里更稳。
-      builder: (_) => FractionallySizedBox(
-        heightFactor: 0.94,
-        alignment: Alignment.bottomCenter,
-        child: TaskDetailSheet(state: state, toast: toast, taskId: taskId),
+        transitionsBuilder: (_, anim, __, child) => FadeTransition(
+          opacity: anim,
+          child: child,
+        ),
       ),
     );
   }
@@ -86,6 +91,12 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
 
   /// 冲突提示。非空时界面顶部出现一条说明，草稿保留。
   String? _conflict;
+
+  /// 用户已确认放弃修改，放行退出。
+  ///
+  /// 不能只靠 canPop 的 `!_dirty`：确认后草稿仍是脏的，canPop 还是 false，
+  /// 又被自己拦回去。这个标记是「这次退出已经批准过」。
+  bool _discarding = false;
 
   final _title = TextEditingController();
   final _body = TextEditingController();
@@ -287,6 +298,8 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
       widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       widget.toast.show('已移入回收站');
+      // 已经删掉了，不必再问「放弃修改」——直接放行退出。
+      setState(() => _discarding = true);
       Navigator.of(context).pop();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -324,8 +337,43 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context).colors;
-    final wide = MediaQuery.sizeOf(context).width >= 900;
 
+    final column = Column(
+      // 整页时正文要吃掉剩余高度；弹窗时按内容收缩。
+      mainAxisSize: widget.fullPage ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        _head(c),
+        if (_conflict != null) _conflictBar(c),
+        if (widget.fullPage)
+          Expanded(child: _content(c))
+        else
+          Flexible(child: _content(c)),
+        _foot(c),
+      ],
+    );
+
+    if (widget.fullPage) {
+      // 压栈页铺满窗口，不画圆角与边框——它就是这一屏的正文。
+      //
+      // 外面套 PopScope：有未保存修改时，拦截一切退出（返回箭头、
+      // 底部的「返回」、Esc、Android 系统返回）先问一句。
+      // 原来做弹窗时不拦是因为误触成本低——两层浮层叠着，用户很清楚
+      // 自己在哪；压栈成整页后它就是「当前这一屏」，按 Esc 关掉是
+      // 很自然的动作，草稿会无声消失。
+      return PopScope(
+        canPop: _discarding || !_dirty,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop) return;
+          await _confirmDiscard();
+        },
+        child: Scaffold(
+          backgroundColor: c.paper,
+          body: SafeArea(bottom: false, child: column),
+        ),
+      );
+    }
+
+    final wide = MediaQuery.sizeOf(context).width >= 900;
     final shell = Container(
       decoration: BoxDecoration(
         color: c.surface,
@@ -334,15 +382,7 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
             ? BorderRadius.circular(Radii.md)
             : const BorderRadius.vertical(top: Radius.circular(Radii.md)),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _head(c),
-          if (_conflict != null) _conflictBar(c),
-          Flexible(child: _content(c)),
-          _foot(c),
-        ],
-      ),
+      child: column,
     );
 
     return wide
@@ -350,12 +390,69 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
         : SafeArea(top: false, child: shell);
   }
 
+  /// 有未保存修改时确认要不要丢弃。
+  Future<void> _confirmDiscard() async {
+    final c = AppTheme.of(context).colors;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: c.surface,
+        title: Text('放弃修改？', style: Type.title(c)),
+        content: Text('这条任务有未保存的修改，返回会丢掉它们。', style: Type.body(c)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('继续编辑', style: Type.small(c)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('放弃', style: Type.small(c).copyWith(color: c.danger)),
+          ),
+        ],
+      ),
+    );
+    if (discard != true || !mounted) return;
+    // 先放开拦截再 pop，否则又被 canPop 挡回去。
+    setState(() => _discarding = true);
+    Navigator.of(context).pop();
+  }
+
+  /// 所有「想退出这一页」的动作都走这里。
+  ///
+  /// 头部返回、底部返回按钮、PopScope 的拦截，三处必须共用同一个判断，
+  /// 否则会出现「点按钮不问、按 Esc 问」这种不一致。
+  Future<void> _requestClose() async {
+    if (_dirty && !_discarding) {
+      await _confirmDiscard();
+      return;
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
   Widget _head(AppColors c) {
     final s = _server;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Space.x5, Space.x3, Space.x3, 0),
+      padding: EdgeInsets.fromLTRB(
+        // 整页时左边留窗口边距；弹窗里已有边框，不用再留。
+        widget.fullPage ? Space.x4 : Space.x5,
+        Space.x3,
+        Space.x3,
+        0,
+      ),
       child: Row(
         children: [
+          // 整页用返回箭头、弹窗用关闭叉号：语义不同——整页是「退回上一屏」，
+          // 弹窗是「收掉这一层」。
+          if (widget.fullPage) ...[
+            IconButton(
+              onPressed: () => _requestClose(),
+              icon: Icon(Icons.arrow_back_rounded, size: 18, color: c.ink3),
+              splashRadius: 18,
+              tooltip: '返回',
+            ),
+            const SizedBox(width: Space.x1),
+          ],
           if (s != null) _StatusTick(status: s.status, busy: _transitioning, onTap: () {
             _transition(s.status == TaskStatus.completed ? 'reopen' : 'complete');
           }),
@@ -367,12 +464,13 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
           if (s != null && s.overdue)
             Text('已逾期', style: Type.tiny(c).copyWith(color: c.danger, fontWeight: FontWeight.w600)),
           const Spacer(),
-          IconButton(
-            onPressed: () => Navigator.of(context).pop(),
-            icon: Icon(Icons.close_rounded, size: 18, color: c.ink3),
-            splashRadius: 18,
-            tooltip: '关闭',
-          ),
+          if (!widget.fullPage)
+            IconButton(
+              onPressed: () => Navigator.of(context).pop(),
+              icon: Icon(Icons.close_rounded, size: 18, color: c.ink3),
+              splashRadius: 18,
+              tooltip: '关闭',
+            ),
         ],
       ),
     );
@@ -438,10 +536,21 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
       // 底部多留一段：内容区的末尾是「删除/取消任务」这类按钮，
       // 只给 Space.x5 会被固定的底部操作条压住，滚到底也点不到。
       padding: const EdgeInsets.fromLTRB(Space.x5, Space.x3, Space.x5, Space.x4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
+      child: Align(
+        alignment: Alignment.topCenter,
+        // 整页时限制正文宽度并居中。
+        //
+        // 不限制的话，超宽窗口下标题与正文这两个 TextField 会拉成两千像素
+        // 一行的输入框——一行字横跨整屏，视线来回扫，实际没法读。
+        // 弹窗里本来被 640 卡住，所以这个上限只对整页生效。
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: widget.fullPage ? 820 : double.infinity,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
           TextField(
             controller: _title,
             style: Type.displaySmall(c).copyWith(fontSize: 26),
@@ -590,7 +699,9 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
               GhostButton(label: '删除', danger: true, icon: Icons.delete_outline_rounded, onTap: _delete),
             ],
           ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -654,9 +765,14 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
             Text('有未保存的修改', style: Type.tiny(c).copyWith(color: c.ink3)),
           const Spacer(),
           TextButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: _requestClose,
             style: TextButton.styleFrom(minimumSize: const Size(56, 40)),
-            child: Text('关闭', style: Type.small(c).copyWith(color: c.ink2)),
+            // 整页时叫「返回」：它是退回上一屏，和头部的返回箭头是同一件事。
+            // 弹窗时叫「关闭」：那是收掉这一层浮层。
+            child: Text(
+              widget.fullPage ? '返回' : '关闭',
+              style: Type.small(c).copyWith(color: c.ink2),
+            ),
           ),
           const SizedBox(width: Space.x2),
           PrimaryButton(

@@ -75,8 +75,8 @@ class _HomeShellState extends State<HomeShell> {
   /// 等这一帧画完再开详情。
   ///
   /// 冷启动路径上这里还在 initState 里，此时 Navigator 尚未挂载，
-  /// 直接 show 会抛「no Navigator」；而且首次进主界面正忙着拉数据，
-  /// 同一帧再叠一个弹层容易和加载态互相盖住。
+  /// 直接 push 会抛「no Navigator」；而且首次进主界面正忙着拉数据，
+  /// 同一帧再叠一层路由容易和加载态互相盖住。
   void _openTaskAfterFrame(String taskId) {
     SchedulerBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -85,7 +85,16 @@ class _HomeShellState extends State<HomeShell> {
         _searchOpen = false;
         _notificationsOpen = false;
       });
-      TaskDetailSheet.show(context, widget.state, widget.toast, taskId);
+      // 再来一帧才 push。
+      //
+      // 详情现在是压栈页而不是弹窗，路由入场要参与这一帧的布局。
+      // 和「拆覆盖层」挤在同一帧会抢同一个 Navigator 的更新，
+      // 表现是路由推进去了但首帧定位不对（或者直接不出现）。
+      // 弹窗没这个问题，所以原来的写法一直是对的——换了形态才需要这一帧。
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        TaskDetailSheet.show(context, widget.state, widget.toast, taskId);
+      });
     });
   }
 

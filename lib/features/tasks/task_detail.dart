@@ -15,7 +15,7 @@ import 'worklog_section.dart';
 import '../connect/connect_page.dart';
 import 'task_row.dart' show priorityLabel;
 
-/// 任务详情。
+/// 任务详情页。
 ///
 /// 三条硬性要求，来自文档第 5 节与第 6 节：
 ///   1. 保存冲突（409）时必须**保留用户输入**，由用户核对后重新保存；
@@ -24,36 +24,27 @@ import 'task_row.dart' show priorityLabel;
 ///
 /// 因此这里维护两份数据：`_server`（服务端确认过的）与编辑中的草稿。
 /// 只有点「保存」才动服务端，中途发生 409 时草稿不受影响。
-class TaskDetailSheet extends StatefulWidget {
-  const TaskDetailSheet({
+///
+/// 形态是**压栈整页**，不再是弹窗 / 底部抽屉。三条理由：
+///
+/// 1. 弹窗在宽屏被 640px 卡住，而正文、附件、工时这些内容本来就宽，
+///    挤在窄栏里要反复滚动；整页能按窗口宽排版。
+/// 2. 详情里有「打开附件预览」这类再往下钻的动作，弹窗里叠弹层越叠越乱，
+///    压栈天然有层级。
+/// 3. 返回交给路由栈：系统返回键、Esc、返回按钮行为一致。
+class TaskDetailPage extends StatefulWidget {
+  const TaskDetailPage({
     super.key,
     required this.state,
     required this.toast,
     required this.taskId,
-    this.fullPage = false,
   });
 
   final AppState state;
   final ToastCenter toast;
   final String taskId;
 
-  /// 是否作为压栈整页渲染。
-  ///
-  /// 为 true 时铺满窗口、不画圆角边框，并把「关闭」换成返回箭头。
-  /// 默认 false 保留弹窗形态，万一要回退不必改调用点。
-  final bool fullPage;
-
-  /// 打开任务详情。
-  ///
-  /// 压栈成整页，不再是弹窗 / 底部抽屉。三条理由：
-  ///
-  /// 1. 弹窗在宽屏被 640px 卡住，而正文、附件、工时这些内容本来就宽，
-  ///    挤在窄栏里要反复滚动；整页能按窗口宽排版。
-  /// 2. 详情里有「打开附件预览」这类再往下钻的动作，弹窗里叠弹层越叠越乱，
-  ///    压栈天然有层级。
-  /// 3. 返回交给路由栈：系统返回键、Esc、返回按钮行为一致。
-  ///
-  /// 调用点不用改：入口仍是 `TaskDetailSheet.show(...)`。
+  /// 打开任务详情。调用点不用关心形态，只调这一个入口。
   static Future<void> show(
     BuildContext context,
     AppState state,
@@ -64,11 +55,10 @@ class TaskDetailSheet extends StatefulWidget {
       PageRouteBuilder<void>(
         transitionDuration: Motion.page,
         reverseTransitionDuration: Motion.page,
-        pageBuilder: (_, __, ___) => TaskDetailSheet(
+        pageBuilder: (_, __, ___) => TaskDetailPage(
           state: state,
           toast: toast,
           taskId: taskId,
-          fullPage: true,
         ),
         transitionsBuilder: (_, anim, __, child) => FadeTransition(
           opacity: anim,
@@ -79,10 +69,10 @@ class TaskDetailSheet extends StatefulWidget {
   }
 
   @override
-  State<TaskDetailSheet> createState() => _TaskDetailSheetState();
+  State<TaskDetailPage> createState() => _TaskDetailPageState();
 }
 
-class _TaskDetailSheetState extends State<TaskDetailSheet> {
+class _TaskDetailPageState extends State<TaskDetailPage> {
   Task? _server;
   bool _loading = true;
   String? _loadError;
@@ -338,56 +328,34 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
   Widget build(BuildContext context) {
     final c = AppTheme.of(context).colors;
 
-    final column = Column(
-      // 整页时正文要吃掉剩余高度；弹窗时按内容收缩。
-      mainAxisSize: widget.fullPage ? MainAxisSize.max : MainAxisSize.min,
-      children: [
-        _head(c),
-        if (_conflict != null) _conflictBar(c),
-        if (widget.fullPage)
-          Expanded(child: _content(c))
-        else
-          Flexible(child: _content(c)),
-        _foot(c),
-      ],
-    );
-
-    if (widget.fullPage) {
-      // 压栈页铺满窗口，不画圆角与边框——它就是这一屏的正文。
-      //
-      // 外面套 PopScope：有未保存修改时，拦截一切退出（返回箭头、
-      // 底部的「返回」、Esc、Android 系统返回）先问一句。
-      // 原来做弹窗时不拦是因为误触成本低——两层浮层叠着，用户很清楚
-      // 自己在哪；压栈成整页后它就是「当前这一屏」，按 Esc 关掉是
-      // 很自然的动作，草稿会无声消失。
-      return PopScope(
-        canPop: _discarding || !_dirty,
-        onPopInvokedWithResult: (didPop, _) async {
-          if (didPop) return;
-          await _confirmDiscard();
-        },
-        child: Scaffold(
-          backgroundColor: c.paper,
-          body: SafeArea(bottom: false, child: column),
+    // 铺满窗口，不画圆角与边框——它就是这一屏的正文。
+    //
+    // 外面套 PopScope：有未保存修改时，拦截一切退出（返回箭头、
+    // 底部的「返回」、Esc、Android 系统返回）先问一句。
+    // 原来是弹窗时不拦，因为误触成本低——两层浮层叠着，用户很清楚
+    // 自己在哪；压栈成整页后它就是「当前这一屏」，按 Esc 关掉是很自然
+    // 的动作，草稿会无声消失。
+    return PopScope(
+      canPop: _discarding || !_dirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        await _confirmDiscard();
+      },
+      child: Scaffold(
+        backgroundColor: c.paper,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _head(c),
+              if (_conflict != null) _conflictBar(c),
+              Expanded(child: _content(c)),
+              _foot(c),
+            ],
+          ),
         ),
-      );
-    }
-
-    final wide = MediaQuery.sizeOf(context).width >= 900;
-    final shell = Container(
-      decoration: BoxDecoration(
-        color: c.surface,
-        border: wide ? Border.all(color: c.line) : null,
-        borderRadius: wide
-            ? BorderRadius.circular(Radii.md)
-            : const BorderRadius.vertical(top: Radius.circular(Radii.md)),
       ),
-      child: column,
     );
-
-    return wide
-        ? Material(color: Colors.transparent, child: shell)
-        : SafeArea(top: false, child: shell);
   }
 
   /// 有未保存修改时确认要不要丢弃。
@@ -433,26 +401,16 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
   Widget _head(AppColors c) {
     final s = _server;
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        // 整页时左边留窗口边距；弹窗里已有边框，不用再留。
-        widget.fullPage ? Space.x4 : Space.x5,
-        Space.x3,
-        Space.x3,
-        0,
-      ),
+      padding: const EdgeInsets.fromLTRB(Space.x4, Space.x3, Space.x3, 0),
       child: Row(
         children: [
-          // 整页用返回箭头、弹窗用关闭叉号：语义不同——整页是「退回上一屏」，
-          // 弹窗是「收掉这一层」。
-          if (widget.fullPage) ...[
-            IconButton(
-              onPressed: () => _requestClose(),
-              icon: Icon(Icons.arrow_back_rounded, size: 18, color: c.ink3),
-              splashRadius: 18,
-              tooltip: '返回',
-            ),
-            const SizedBox(width: Space.x1),
-          ],
+          IconButton(
+            onPressed: () => _requestClose(),
+            icon: Icon(Icons.arrow_back_rounded, size: 18, color: c.ink3),
+            splashRadius: 18,
+            tooltip: '返回',
+          ),
+          const SizedBox(width: Space.x1),
           if (s != null) _StatusTick(status: s.status, busy: _transitioning, onTap: () {
             _transition(s.status == TaskStatus.completed ? 'reopen' : 'complete');
           }),
@@ -464,13 +422,6 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
           if (s != null && s.overdue)
             Text('已逾期', style: Type.tiny(c).copyWith(color: c.danger, fontWeight: FontWeight.w600)),
           const Spacer(),
-          if (!widget.fullPage)
-            IconButton(
-              onPressed: () => Navigator.of(context).pop(),
-              icon: Icon(Icons.close_rounded, size: 18, color: c.ink3),
-              splashRadius: 18,
-              tooltip: '关闭',
-            ),
         ],
       ),
     );
@@ -544,9 +495,7 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
         // 一行的输入框——一行字横跨整屏，视线来回扫，实际没法读。
         // 弹窗里本来被 640 卡住，所以这个上限只对整页生效。
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: widget.fullPage ? 820 : double.infinity,
-          ),
+          constraints: const BoxConstraints(maxWidth: 820),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -767,12 +716,7 @@ class _TaskDetailSheetState extends State<TaskDetailSheet> {
           TextButton(
             onPressed: _requestClose,
             style: TextButton.styleFrom(minimumSize: const Size(56, 40)),
-            // 整页时叫「返回」：它是退回上一屏，和头部的返回箭头是同一件事。
-            // 弹窗时叫「关闭」：那是收掉这一层浮层。
-            child: Text(
-              widget.fullPage ? '返回' : '关闭',
-              style: Type.small(c).copyWith(color: c.ink2),
-            ),
+            child: Text('返回', style: Type.small(c).copyWith(color: c.ink2)),
           ),
           const SizedBox(width: Space.x2),
           PrimaryButton(

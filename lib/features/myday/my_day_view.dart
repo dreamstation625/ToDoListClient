@@ -383,7 +383,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
   }
 
   void _openDetail(BuildContext context, String taskId) {
-    TaskDetailSheet.show(context, widget.state, widget.toast, taskId);
+    TaskDetailPage.show(context, widget.state, widget.toast, taskId);
   }
 }
 

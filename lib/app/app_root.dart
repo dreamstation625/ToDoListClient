@@ -217,32 +217,21 @@ class _AppRootState extends State<AppRoot> {
 
       // 等首帧再弹窗。
       //
-      // initState 里直接 showDialog 会拿到还没挂到树上的 context：
-      // Navigator 找不到，抛「Null check operator used on a null value」，
-      // 而这个错和渲染无关——报告已经写完了，看着像渲染失败，实际只是
-      // 弹窗时机太早。等一帧，让 Navigator 就位。
+      // initState 里直接 push 会拿到还没挂到树上的 Navigator：
+      // 找不到就抛「Null check operator used on a null value」，而这个错
+      // 和渲染无关——报告已经写完了，看着像渲染失败，实际只是路由时机
+      // 太早。等一帧，让 Navigator 就位。
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted) return;
       final nav = _navKey.currentState;
-      final navCtx = nav?.context;
-      if (nav == null || navCtx == null || !navCtx.mounted) {
+      if (nav == null) {
         await stage('no-navigator');
         return;
       }
       final chosen = pick;
-      // 必须用 Navigator 的 context，不能用 AppRoot 的。
-      //
-      // DialogRoute 构造时会取 MaterialLocalizations.of(context)，而
-      // MaterialApp 才是注册 localizationsDelegates 的地方。AppRoot 的
-      // context 在 MaterialApp **之上**，那里没有 MaterialLocalizations，
-      // 于是抛「Null check operator used on a null value」——报错完全不提
-      // 本地化，只给一个空指针，极难定位。
-      //
-      // nav.context 在 MaterialApp 内部，既有 Navigator 也有本地化。
       await nav.push(
-        DialogRoute<void>(
-          context: navCtx,
-          builder: (_) => AttachmentPreviewDialog(
+        PageRouteBuilder<void>(
+          pageBuilder: (_, __, ___) => AttachmentPreviewPage(
             title: chosen.name,
             bytes: Uint8List.fromList(bytes),
             kind: kind,

@@ -304,7 +304,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
             key: ValueKey(task.id),
             task: task,
             busy: _pendingId == task.id,
-            onOpen: () => TaskDetailSheet.show(
+            onOpen: () => TaskDetailPage.show(
               context,
               widget.state,
               widget.toast,

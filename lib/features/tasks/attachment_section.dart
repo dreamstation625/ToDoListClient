@@ -175,17 +175,13 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         return;
       }
 
-      await showDialog<void>(
-        context: context,
-        // 点遮罩与系统返回键都能关掉。
-        barrierDismissible: true,
-        builder: (_) => AttachmentPreviewDialog(
-          title: a.name,
-          // api 层返回 List<int>，渲染层要 Uint8List 才能直接喂给
-          // Image.memory 与 pdfx（两者都不接受普通 List）。
-          bytes: Uint8List.fromList(bytes),
-          kind: previewKindOf(a.name),
-        ),
+      await AttachmentPreviewPage.show(
+        context,
+        title: a.name,
+        // api 层返回 List<int>，渲染层要 Uint8List 才能直接喂给
+        // Image.memory 与 pdfx（两者都不接受普通 List）。
+        bytes: Uint8List.fromList(bytes),
+        kind: previewKindOf(a.name),
       );
     } on ApiException catch (e) {
       if (!mounted) return;

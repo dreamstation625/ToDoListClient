@@ -366,7 +366,7 @@ class _SearchPageState extends State<SearchPage> {
               showProject: true,
               projectLabel: _projectNames[entry.value[i].projectId],
               busy: _pendingId == entry.value[i].id,
-              onOpen: () => TaskDetailSheet.show(context, widget.state, widget.toast, entry.value[i].id),
+              onOpen: () => TaskDetailPage.show(context, widget.state, widget.toast, entry.value[i].id),
               onToggle: () => _toggle(entry.value[i]),
             ),
         ],

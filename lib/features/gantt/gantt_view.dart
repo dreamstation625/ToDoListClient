@@ -243,7 +243,7 @@ class _GanttViewState extends State<GanttView> {
             onOpen: (bar) {
               // 虚拟发生没有 id，点它不能进详情——它不是记录。
               if (bar.virtual || bar.id.isEmpty) return;
-              TaskDetailSheet.show(context, widget.state, widget.toast, bar.id);
+              TaskDetailPage.show(context, widget.state, widget.toast, bar.id);
             },
           ),
         if (w.unplanned.isNotEmpty) ...[
@@ -259,7 +259,7 @@ class _GanttViewState extends State<GanttView> {
           for (final b in w.unplanned)
             _UnplannedRow(
               bar: b,
-              onTap: () => TaskDetailSheet.show(context, widget.state, widget.toast, b.id),
+              onTap: () => TaskDetailPage.show(context, widget.state, widget.toast, b.id),
             ),
         ],
       ],

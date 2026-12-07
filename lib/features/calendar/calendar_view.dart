@@ -274,7 +274,7 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
                           maxRows: _week ? 20 : 3,
                           onOpen: (entry) {
                             if (entry.id != null && !entry.isEvent) {
-                              TaskDetailSheet.show(
+                              TaskDetailPage.show(
                                 context,
                                 widget.state,
                                 widget.toast,
@@ -577,7 +577,7 @@ extension on _CalendarViewState {
                               colors: c,
                               onTap: () {
                                 if (e.id != null && !e.isEvent) {
-                                  TaskDetailSheet.show(
+                                  TaskDetailPage.show(
                                     context,
                                     widget.state,
                                     widget.toast,

@@ -183,7 +183,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
     if (!n.canOpen) return;
     await _markOne(n);
     if (!mounted) return;
-    await TaskDetailSheet.show(context, widget.state, widget.toast, n.resourceId!);
+    await TaskDetailPage.show(context, widget.state, widget.toast, n.resourceId!);
     if (mounted) _load();
   }
 

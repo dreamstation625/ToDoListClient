@@ -93,7 +93,7 @@ class _HomeShellState extends State<HomeShell> {
       // 弹窗没这个问题，所以原来的写法一直是对的——换了形态才需要这一帧。
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        TaskDetailSheet.show(context, widget.state, widget.toast, taskId);
+        TaskDetailPage.show(context, widget.state, widget.toast, taskId);
       });
     });
   }

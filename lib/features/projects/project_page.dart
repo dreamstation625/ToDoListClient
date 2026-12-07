@@ -16,8 +16,11 @@ import '../tasks/task_row.dart';
 /// 项目页。
 ///
 /// 两级结构：没有选中项目时是项目列表，选中后是该项目下的任务。
-/// 手机上用「进入 / 返回」逐级打开，宽屏则并排显示——
-/// 这与文档第 2 节「窄屏按列表、详情和视图逐级打开」一致。
+///
+/// 两级都靠「进入 / 返回」切换，与文档第 2 节「窄屏按列表、详情和视图
+/// 逐级打开」一致。**不按宽度做并排**：曾经想宽屏并排显示列表与任务，
+/// 但实际只做了「宽屏隐藏返回按钮」，结果宽屏进了项目就出不来——现在
+/// 统一给返回入口，列表与任务始终是两级。
 class ProjectPage extends StatefulWidget {
   const ProjectPage({
     super.key,
@@ -297,11 +300,12 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
             padding: EdgeInsets.fromLTRB(pad, Space.x6, pad, 0),
             child: Row(
               children: [
-                if (width < 1100)
-                  Padding(
-                    padding: const EdgeInsets.only(right: Space.x2),
-                    child: _BackButton(onTap: () => widget.onSelectProject(null)),
-                  ),
+                // 同列表视图：甘特是项目级视图，返回入口不能按宽度隐藏，
+                // 否则宽屏进了甘特一样出不去。
+                Padding(
+                  padding: const EdgeInsets.only(right: Space.x2),
+                  child: _BackButton(onTap: () => widget.onSelectProject(null)),
+                ),
                 Expanded(child: Text(name, style: Type.displayMedium(c))),
                 _ViewToggle(
                   gantt: true,
@@ -332,12 +336,20 @@ class _ProjectPageState extends State<ProjectPage> with AutomaticKeepAliveClient
             children: [
               Row(
                 children: [
-                  // 手机上必须能回到上一级；宽屏有侧栏时这一步可以省。
-                  if (width < 1100)
-                    Padding(
-                      padding: const EdgeInsets.only(right: Space.x2),
-                      child: _BackButton(onTap: () => widget.onSelectProject(null)),
-                    ),
+                  // 返回入口在任何宽度下都要有。
+                  //
+                  // 这里原先是 `if (width < 1100)`，理由是「宽屏有侧栏，
+                  // 这一步可以省」。那个理由不成立：宽屏的侧栏是**导航栏**
+                  // （我的一天 / 项目 / 日历…），点它不会把 projectId 置回
+                  // null，只是切标签。于是进入某个项目后，宽屏用户没有任何
+                  // 办法退回项目列表——只能关掉重开。
+                  //
+                  // 进入第二级视图后，返回是这层视图自己的责任，不该赌
+                  // 「外面还有别的出口」。
+                  Padding(
+                    padding: const EdgeInsets.only(right: Space.x2),
+                    child: _BackButton(onTap: () => widget.onSelectProject(null)),
+                  ),
                   Text(project?.isInbox == true ? '系统项目' : '项目', style: Type.label(c)),
                 ],
               ),

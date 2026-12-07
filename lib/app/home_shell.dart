@@ -114,17 +114,36 @@ class _HomeShellState extends State<HomeShell> {
     final ctrl =
         HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
+
+    // Esc：逐级退出。覆盖层优先，其次退出项目详情。
+    //
+    // 这一条必须在 ctrl 判断**之前**。原先的写法是
+    // `if (!ctrl) return false;` 打头，于是 Esc 因为不带修饰键被直接
+    // 挡掉——下面那段「Esc 关闭搜索」永远走不到，是个哑分支。
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_searchOpen) {
+        setState(() => _searchOpen = false);
+        return true;
+      }
+      if (_notificationsOpen) {
+        setState(() => _notificationsOpen = false);
+        _refreshUnread();
+        return true;
+      }
+      // 项目详情是第二级视图，Esc 退回列表，和返回按钮一致。
+      if (_tab == 1 && _projectId != null) {
+        setState(() => _projectId = null);
+        return true;
+      }
+      return false;
+    }
+
     if (!ctrl) return false;
 
     // Ctrl/Cmd + K：搜索。与多数编辑器和笔记应用一致，
     // 用户不需要学一个新快捷键。
     if (event.logicalKey == LogicalKeyboardKey.keyK) {
       setState(() => _searchOpen = true);
-      return true;
-    }
-    // Esc 关闭搜索覆盖层。
-    if (event.logicalKey == LogicalKeyboardKey.escape && _searchOpen) {
-      setState(() => _searchOpen = false);
       return true;
     }
     return false;
@@ -194,19 +213,23 @@ class _HomeShellState extends State<HomeShell> {
     );
 
     final overlayOpen = _searchOpen || _notificationsOpen;
+    // 项目详情是第二级视图，系统返回键应当退回列表，而不是退出应用。
+    // 漏掉这一条时，安卓上从项目详情按返回会直接关掉整个应用。
+    final inProjectDetail = _tab == 1 && _projectId != null;
 
     return PopScope(
-      // 覆盖层打开时，系统返回键要关掉覆盖层而不是退出应用。
-      // 安卓上这是唯一自然的「返回」，缺了它用户只能点左上角。
-      canPop: !overlayOpen,
+      // 覆盖层或项目详情打开时，系统返回键要先退一层。
+      canPop: !overlayOpen && !inProjectDetail,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         setState(() {
           if (_notificationsOpen) {
             _notificationsOpen = false;
             _refreshUnread();
-          } else {
+          } else if (_searchOpen) {
             _searchOpen = false;
+          } else if (inProjectDetail) {
+            _projectId = null;
           }
         });
       },

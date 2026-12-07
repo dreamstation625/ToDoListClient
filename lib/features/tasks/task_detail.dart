@@ -502,6 +502,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
             children: [
           TextField(
             controller: _title,
+            onChanged: (_) => _markDirty(),
             style: Type.displaySmall(c).copyWith(fontSize: 26),
             maxLines: null,
             decoration: InputDecoration(
@@ -548,6 +549,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
           const SizedBox(height: Space.x1),
           TextField(
             controller: _body,
+            onChanged: (_) => _markDirty(),
             style: Type.bodyDim(c),
             maxLines: null,
             minLines: 4,
@@ -609,6 +611,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
                 width: 96,
                 child: TextField(
                   controller: _estimate,
+                  onChanged: (_) => _markDirty(),
                   keyboardType: TextInputType.number,
                   style: Type.body(c),
                   decoration: InputDecoration(
@@ -683,15 +686,36 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
       children: [
         SizedBox(width: 40, child: Text(key, style: Type.small(c))),
         Expanded(
-          child: _DateField(controller: date, hint: '未设置', colors: c),
+          child: _DateField(
+            controller: date,
+            hint: '未设置',
+            colors: c,
+            onChanged: _markDirty,
+          ),
         ),
         const SizedBox(width: Space.x2),
         SizedBox(
           width: 84,
-          child: _DateField(controller: time, hint: '时刻', colors: c, isTime: true),
+          child: _DateField(
+            controller: time,
+            hint: '时刻',
+            colors: c,
+            isTime: true,
+            onChanged: _markDirty,
+          ),
         ),
       ],
     );
+  }
+
+  /// 通知「草稿变了」。
+  ///
+  /// TextField 的文本由 controller 自己维护，不经过 build；不给它
+  /// onChanged 的话，用户改了内容但 `_dirty` 不会重算，保存按钮就一直是
+  /// 灰的——表现是「编辑了却存不了」。这里只需要触发重建，
+  /// 判断本身仍在 `_dirty` 里做，不另存一份状态。
+  void _markDirty() {
+    if (mounted) setState(() {});
   }
 
   Widget _foot(AppColors c) {
@@ -850,12 +874,20 @@ class _DateField extends StatelessWidget {
     required this.hint,
     required this.colors,
     this.isTime = false,
+    this.onChanged,
   });
 
   final TextEditingController controller;
   final String hint;
   final AppColors colors;
   final bool isTime;
+
+  /// 选完时间后通知父级。
+  ///
+  /// 必须有：这个字段是 AbsorbPointer 包着的 TextField，用户点它走的是
+  /// showDatePicker/showTimePicker，只改 controller.text。父级收不到
+  /// 任何通知，`_dirty` 就不会重算，保存按钮永远不亮。
+  final VoidCallback? onChanged;
 
   Future<void> _pick(BuildContext context) async {
     if (isTime) {
@@ -870,6 +902,7 @@ class _DateField extends StatelessWidget {
       if (picked != null) {
         controller.text =
             '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+        onChanged?.call();
       }
       return;
     }
@@ -880,7 +913,10 @@ class _DateField extends StatelessWidget {
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
     );
-    if (picked != null) controller.text = isoDate(picked);
+    if (picked != null) {
+      controller.text = isoDate(picked);
+      onChanged?.call();
+    }
   }
 
   static DateTime? parseIsoDateOrNull(String s) {

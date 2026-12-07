@@ -931,6 +931,21 @@ class AppState extends ChangeNotifier {
     _cacheScope = scope;
   }
 
+  /// 直接挂上一个已连好的 Api，跳过 connect。**仅供测试**。
+  ///
+  /// 生产路径必须走 [_attach]：它要读 meta/setup 确认实例、恢复会话、
+  /// 建立缓存分区，这些在测试里全是干扰（`_tryRestoreSession` 会去碰
+  /// 安全存储，在测试环境直接卡住）。
+  ///
+  /// 需要它的场景：widget 测试要渲染依赖 `state.api` 的页面，
+  /// 又不关心登录流程。只挂 api 与地址，其余状态保持默认。
+  @visibleForTesting
+  void debugAttachApi(String baseUrl, Api api) {
+    _api = api;
+    _baseUrl = BaseUrl.tryParse(baseUrl);
+    _reachable = true;
+  }
+
   /// 切换实例：断开当前实例，回到连接页。原实例数据不再显示。
   Future<void> forgetInstance() async {
     final api = _api;

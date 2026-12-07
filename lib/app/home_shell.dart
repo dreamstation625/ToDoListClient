@@ -34,9 +34,6 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
 
-  /// 项目页当前选中的项目。null 表示看项目列表。
-  String? _projectId;
-
   /// 搜索是覆盖层而不是一个 tab。
   ///
   /// 原因：搜索是「临时跳出当前任务」的动作，做完要回到原来那一页。
@@ -115,7 +112,7 @@ class _HomeShellState extends State<HomeShell> {
         HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
 
-    // Esc：逐级退出。覆盖层优先，其次退出项目详情。
+    // Esc：逐级退出。覆盖层优先，其次是压栈页面。
     //
     // 这一条必须在 ctrl 判断**之前**。原先的写法是
     // `if (!ctrl) return false;` 打头，于是 Esc 因为不带修饰键被直接
@@ -130,9 +127,12 @@ class _HomeShellState extends State<HomeShell> {
         _refreshUnread();
         return true;
       }
-      // 项目详情是第二级视图，Esc 退回列表，和返回按钮一致。
-      if (_tab == 1 && _projectId != null) {
-        setState(() => _projectId = null);
+      // 项目详情等压栈页由 Navigator 管，这里只负责把 Esc 交给它。
+      // 不再自己判断「在不在项目里」——那是上一层视图的状态，
+      // 主框架不该知道。
+      final nav = Navigator.of(context);
+      if (nav.canPop()) {
+        nav.maybePop();
         return true;
       }
       return false;
@@ -172,11 +172,6 @@ class _HomeShellState extends State<HomeShell> {
             ProjectPage(
               state: widget.state,
               toast: widget.toast,
-              projectId: _projectId,
-              onSelectProject: (id) => setState(() {
-                _projectId = id;
-                _tab = 1;
-              }),
             ),
             CalendarView(state: widget.state, toast: widget.toast),
             StatsView(state: widget.state),
@@ -213,23 +208,23 @@ class _HomeShellState extends State<HomeShell> {
     );
 
     final overlayOpen = _searchOpen || _notificationsOpen;
-    // 项目详情是第二级视图，系统返回键应当退回列表，而不是退出应用。
-    // 漏掉这一条时，安卓上从项目详情按返回会直接关掉整个应用。
-    final inProjectDetail = _tab == 1 && _projectId != null;
 
     return PopScope(
-      // 覆盖层或项目详情打开时，系统返回键要先退一层。
-      canPop: !overlayOpen && !inProjectDetail,
+      // 只拦覆盖层。压栈页（项目详情等）有自己的一层路由，系统返回键
+      // 会先交给它，根本走不到这里——不需要在这里为它开分支。
+      //
+      // 之前这里要额外判断「在不在项目详情里」，就是因为项目详情不是
+      // 真路由而是主框架的一个状态位，返回时得靠主框架手动退回去。
+      // 改成压栈后这段逻辑自然消失。
+      canPop: !overlayOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         setState(() {
           if (_notificationsOpen) {
             _notificationsOpen = false;
             _refreshUnread();
-          } else if (_searchOpen) {
+          } else {
             _searchOpen = false;
-          } else if (inProjectDetail) {
-            _projectId = null;
           }
         });
       },
@@ -283,7 +278,9 @@ class _HomeShellState extends State<HomeShell> {
       context,
       widget.state,
       widget.toast,
-      projectId: _projectId,
+      // 主框架不再跟踪「当前项目」：项目详情是独立路由，新建任务
+      // 在那边由详情页自己带 projectId。这里的快捷新建落到默认项目。
+      projectId: null,
     );
   }
 }

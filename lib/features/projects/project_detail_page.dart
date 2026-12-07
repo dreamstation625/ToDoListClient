@@ -1,0 +1,354 @@
+import 'package:flutter/material.dart';
+
+import '../../app/app_state.dart';
+import '../../app/toast.dart';
+import '../connect/connect_page.dart' show GhostButton;
+import '../../data/models.dart';
+import '../../design/app_theme.dart';
+import '../../design/tokens.dart';
+import '../gantt/gantt_view.dart';
+import '../tasks/quick_add.dart';
+import '../tasks/task_detail.dart';
+import '../tasks/task_row.dart';
+import 'project_page.dart' show ProjectBackButton, ProjectFilterChip, SortMenu, ViewToggle;
+
+/// 项目详情页（压栈路由）。
+///
+/// 为什么独立成页而不是列表页里的一个分支：这条页面有「点进去、再出来」
+/// 的层级关系，压栈才是对的模型。就地切换分支的写法必须自己维护
+/// `projectId`、自己画返回按钮、自己接系统返回键和 Esc，任何一处漏了
+/// 用户就被困在这一层——之前宽屏隐藏返回按钮就是这么把人困住的。
+///
+/// 压栈之后这几件事全归 Navigator 管：`pop` 自带返回动画，
+/// 系统返回键和路由栈一致，Android 上按返回不会退掉整个应用。
+class ProjectDetailPage extends StatelessWidget {
+  const ProjectDetailPage({
+    super.key,
+    required this.state,
+    required this.toast,
+    required this.project,
+  });
+
+  final AppState state;
+  final ToastCenter toast;
+  final Project project;
+
+  /// 打开某个项目。
+  ///
+  /// 用全屏 `PageRouteBuilder` 而不是 `MaterialPageRoute`：本项目不用
+  /// Material 的默认转场（那套带阴影和大幅横移），与整体克制的风格不符。
+  /// 这里只做一段短淡入，和弹层的观感统一。
+  static Future<void> open(
+    BuildContext context,
+    AppState state,
+    ToastCenter toast,
+    Project project,
+  ) {
+    return Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: Motion.page,
+        reverseTransitionDuration: Motion.page,
+        pageBuilder: (_, __, ___) => ProjectDetailPage(
+          state: state,
+          toast: toast,
+          project: project,
+        ),
+        transitionsBuilder: (_, anim, __, child) => FadeTransition(
+          opacity: anim,
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _ProjectDetailBody(state: state, toast: toast, project: project);
+  }
+}
+
+class _ProjectDetailBody extends StatefulWidget {
+  const _ProjectDetailBody({
+    required this.state,
+    required this.toast,
+    required this.project,
+  });
+
+  final AppState state;
+  final ToastCenter toast;
+  final Project project;
+
+  @override
+  State<_ProjectDetailBody> createState() => _ProjectDetailBodyState();
+}
+
+class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
+  List<Task> _tasks = const [];
+  bool _loadingTasks = true;
+  String? _tasksError;
+  String? _pendingId;
+  /// 项目内视图：列表 / 甘特。
+  bool _showGantt = false;
+
+  final Set<TaskStatus> _statusFilter = {};
+  String _sort = '';
+  bool _descending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTasks();
+  }
+
+  Future<void> _loadTasks() async {
+    setState(() {
+      _loadingTasks = true;
+      _tasksError = null;
+    });
+    try {
+      final page = await widget.state.api.tasks(
+        projectId: widget.project.id,
+        includeSubprojects: true,
+        status: _statusFilter.toList(),
+        sort: _sort.isEmpty ? null : _sort,
+        descending: _descending,
+        limit: 200,
+      );
+      if (!mounted) return;
+      setState(() {
+        _tasks = page.items;
+        _loadingTasks = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _tasksError = e.toString();
+        _loadingTasks = false;
+      });
+    }
+  }
+
+  Future<void> _toggle(Task task) async {
+    if (_pendingId != null) return;
+    setState(() => _pendingId = task.id);
+    try {
+      final next = task.status == TaskStatus.completed
+          ? await widget.state.api.reopen(task.id)
+          : await widget.state.api.complete(task.id);
+      widget.state.bumpRevision(remindersChanged: true);
+      if (!mounted) return;
+      setState(() {
+        _tasks = _tasks.map((t) => t.id == task.id ? next : t).toList();
+        _pendingId = null;
+      });
+      if (next.status == TaskStatus.completed) widget.toast.show('完成');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _pendingId = null);
+      widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _start(Task task) async {
+    if (_pendingId != null) return;
+    setState(() => _pendingId = task.id);
+    try {
+      final next = await widget.state.api.start(task.id);
+      if (!mounted) return;
+      setState(() {
+        _tasks = _tasks.map((t) => t.id == task.id ? next : t).toList();
+        _pendingId = null;
+      });
+      widget.state.bumpRevision();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _pendingId = null);
+      widget.toast.error(e.toString());
+    }
+  }
+
+  void _newTaskIn(BuildContext context) {
+    QuickAddSheet.show(context, widget.state, widget.toast,
+        projectId: widget.project.id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    final width = MediaQuery.sizeOf(context).width;
+    final pad = width >= 1200 ? Space.x9 : (width >= 700 ? Space.x6 : Space.x4);
+    // 这一页是压栈页，盖住了主框架的底部导航，所以底部不用再让出
+    // 导航高度——只需系统手势区和一点余量。沿用 kBottomInset 会多留
+    // 一条 56px 的空白。
+    final bottomInset = MediaQuery.of(context).padding.bottom + Space.x6;
+
+    return Scaffold(
+      backgroundColor: c.paper,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad, Space.x6, pad, 0),
+              child: _header(c),
+            ),
+            Expanded(
+              child: _showGantt
+                  ? Padding(
+                      padding: EdgeInsets.only(top: Space.x2),
+                      child: GanttView(
+                        state: widget.state,
+                        toast: widget.toast,
+                        projectId: widget.project.id,
+                      ),
+                    )
+                  : _taskArea(c, pad, bottomInset),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _header(AppColors c) {
+    final name = widget.project.name;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 返回按钮和「项目」小标签同一行，而不是让它居中于整块头部。
+        // 居中会让 32px 的按钮浮在标题与筛选行之间，看起来像悬空的图标。
+        Row(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(right: Space.x2),
+              child: ProjectBackButton(
+                onTap: () => Navigator.of(context).maybePop(),
+              ),
+            ),
+            Text(
+              widget.project.isInbox ? '系统项目' : '项目',
+              style: Type.label(c),
+            ),
+          ],
+        ),
+        const SizedBox(height: Space.x2),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(child: Text(name, style: Type.displayMedium(c))),
+            GhostButton(
+              label: '+ 新建',
+              onTap: () => _newTaskIn(context),
+            ),
+          ],
+        ),
+        const SizedBox(height: Space.x5),
+        Row(
+          children: [
+            Expanded(child: _filterBar(c)),
+            ViewToggle(
+              gantt: _showGantt,
+              onToggle: () => setState(() => _showGantt = !_showGantt),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _taskArea(AppColors c, double pad, double bottomInset) {
+    if (_loadingTasks) {
+      return Padding(
+        padding: EdgeInsets.all(pad),
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Text('载入中', style: Type.label(c)),
+        ),
+      );
+    }
+    if (_tasksError != null) {
+      return Padding(
+        padding: EdgeInsets.all(pad),
+        child: Text(_tasksError!, style: Type.body(c).copyWith(color: c.danger)),
+      );
+    }
+    if (_tasks.isEmpty) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(pad, Space.x8, pad, pad),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(width: Space.x8, height: 1, color: c.ink4),
+            const SizedBox(height: Space.x4),
+            Text('这里还没有任务',
+                style: Type.displaySmall(c).copyWith(color: c.ink2)),
+            const SizedBox(height: Space.x2),
+            Text('新建的任务会落在这个项目。', style: Type.bodyDim(c)),
+          ],
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _loadTasks,
+      color: c.ink,
+      backgroundColor: c.surface,
+      child: ListView.builder(
+        padding: EdgeInsets.fromLTRB(
+            pad - Space.x2, Space.x1, pad - Space.x2, bottomInset),
+        itemCount: _tasks.length,
+        itemBuilder: (_, i) {
+          final task = _tasks[i];
+          return TaskRow(
+            key: ValueKey(task.id),
+            task: task,
+            busy: _pendingId == task.id,
+            onOpen: () => TaskDetailSheet.show(
+              context,
+              widget.state,
+              widget.toast,
+              task.id,
+            ),
+            onToggle: () => _toggle(task),
+            onStart: () => _start(task),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _filterBar(AppColors c) {
+    const statuses = TaskStatus.values;
+    return Wrap(
+      spacing: Space.x2,
+      runSpacing: Space.x2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final s in statuses)
+          ProjectFilterChip(
+            label: s.label,
+            selected: _statusFilter.contains(s),
+            onTap: () {
+              setState(() {
+                if (!_statusFilter.remove(s)) _statusFilter.add(s);
+              });
+              _loadTasks();
+            },
+          ),
+        const SizedBox(width: Space.x2),
+        SortMenu(
+          value: _sort,
+          descending: _descending,
+          onChange: (sort, desc) {
+            setState(() {
+              _sort = sort;
+              _descending = desc;
+            });
+            _loadTasks();
+          },
+        ),
+      ],
+    );
+  }
+}

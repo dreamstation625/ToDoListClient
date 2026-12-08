@@ -29,18 +29,38 @@ class AppRoot extends StatefulWidget {
     this.demoUser,
     this.demoPass,
     this.demoReport,
+    this.autoLoginOnly = false,
+    this.autoLoginTab = 0,
   });
 
-  /// 预览演示的四个参数，全部为 null 表示正常运行。
+  /// 演示/调试参数，全部为 null 表示正常运行。
   ///
-  /// 只在 `--preview-demo` 且参数齐全时非空（见 main.dart）。
+  /// 只在传了对应启动参数时非空（见 main.dart）。
   /// 不设默认值：凭据和测试机地址不该有「默认」这种东西。
   final String? demoBase;
   final String? demoUser;
   final String? demoPass;
   final String? demoReport;
 
-  bool get previewDemo => demoBase != null;
+  /// 只做「连上 + 登录」，然后停在主界面，不跑附件预览那段。
+  ///
+  /// 为什么单独要这个开关：截图验证需要应用处在已登录的主界面上，
+  /// 而自动化点击登录框在这台测试机上一直不稳（窗口句柄 API 在
+  /// session 1 的计划任务里拿不到客户区尺寸，坐标算不出来）。
+  /// 与其继续跟点击坐标较劲，不如让应用自己登录——验证工具多一个
+  /// 开关，比让验证脚本模拟人手可靠得多。
+  ///
+  /// 用 `--auto-login` 开启，同样需要 `--base/--user/--pass` 齐全。
+  /// 与 `--preview-demo` 互斥：那个会继续去开附件预览。
+  final bool autoLoginOnly;
+
+  /// 自动登录后落在哪个标签（0 我的一天 / 1 项目 / 2 日历 / 3 统计 / 4 设置）。
+  ///
+  /// 只对 `--auto-login` 生效。截图验证要检查某一页的排版时，
+  /// 直接开在那一页比模拟点击侧栏可靠——合成点击在测试机上投递不稳。
+  final int autoLoginTab;
+
+  bool get previewDemo => demoBase != null && !autoLoginOnly;
 
   @override
   State<AppRoot> createState() => _AppRootState();
@@ -96,6 +116,42 @@ class _AppRootState extends State<AppRoot> {
     _state.addListener(_onState);
     _toast.addListener(_onToast);
     if (widget.previewDemo) unawaited(_runPreviewDemo());
+    if (widget.autoLoginOnly) unawaited(_runAutoLogin());
+  }
+
+  /// 连上指定实例并登录，然后停在主界面。
+  ///
+  /// 供截图验证使用：脚本只需要「应用已在主界面」这个状态，不必模拟点击。
+  /// 凭据同样全部来自启动参数，代码里不写。
+  Future<void> _runAutoLogin() async {
+    final base = widget.demoBase;
+    final user = widget.demoUser;
+    final pass = widget.demoPass;
+    if (base == null || user == null || pass == null) return;
+
+    // 等 boot 把上次的会话恢复完，再强制切到指定实例——否则 boot 会把
+    // 旧地址读回来，登录到别的实例上（preview-demo 踩过这个坑）。
+    for (var i = 0; i < 40 && !_booted; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    if (!mounted) return;
+
+    try {
+      await _state.connect(base);
+      if (!mounted) return;
+
+      // **无条件登录**，不判 stage。
+      //
+      // preview-demo 里写的是「stage 不是 ready 才登录」，那是错的：
+      // connect 会尝试恢复上次保存的会话，能恢复时 stage 直接就是 ready，
+      // 于是跳过登录；可那个会话在服务端可能早就失效了，第一请求就 401。
+      // 调试开关的语义是「保证登进去」，所以这里直接登。
+      final ok = await _state.login(user, pass);
+      if (!mounted) return;
+      debugPrint('AUTO_LOGIN ${ok ? "ok" : "failed"} stage=${_state.stage.name}');
+    } catch (e) {
+      debugPrint('AUTO_LOGIN threw: $e');
+    }
   }
 
   /// 预览演示：连上指定实例，取一条可预览的附件并弹窗。
@@ -327,7 +383,11 @@ class _AppRootState extends State<AppRoot> {
     return switch (_state.stage) {
       SessionStage.connecting => ConnectPage(state: _state),
       SessionStage.signedOut => LoginPage(state: _state),
-      SessionStage.ready => HomeShell(state: _state, toast: _toast),
+      SessionStage.ready => HomeShell(
+          state: _state,
+          toast: _toast,
+          initialTab: widget.autoLoginOnly ? widget.autoLoginTab : 0,
+        ),
     };
   }
 }

@@ -22,17 +22,29 @@ import '../features/tasks/task_detail.dart';
 /// 窗口变窄时收起导航，最后收成单栏。手机上主导航在底部，
 /// 因为拇指够不到顶部左角。
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, required this.state, required this.toast});
+  const HomeShell({
+    super.key,
+    required this.state,
+    required this.toast,
+    this.initialTab = 0,
+  });
 
   final AppState state;
   final ToastCenter toast;
+
+  /// 启动时落在哪个标签。默认「我的一天」。
+  ///
+  /// 只给调试/截图用：`--auto-login --tab 1` 直接打开项目页，
+  /// 省掉模拟点击侧栏那一步——合成点击在这台测试机上投递不稳，
+  /// 而验证排版并不需要真的点一次导航。
+  final int initialTab;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
 }
 
 class _HomeShellState extends State<HomeShell> {
-  int _tab = 0;
+  late int _tab = widget.initialTab;
 
   /// 搜索是覆盖层而不是一个 tab。
   ///

@@ -38,6 +38,8 @@ void main(List<String> args) {
         demoUser: argValue(args, '--user'),
         demoPass: argValue(args, '--pass'),
         demoReport: argValue(args, '--report'),
+        autoLoginOnly: args.contains('--auto-login'),
+        autoLoginTab: int.tryParse(argValue(args, '--tab') ?? '') ?? 0,
       ));
     },
     (error, stack) {
@@ -64,3 +66,14 @@ String? argValue(List<String> args, String name) {
 // 所以只能真窗口跑一次：--preview-demo --base http://127.0.0.1:8790
 // --user admin --pass xxx --report <绝对路径>。它会自动取一条 Office 附件、
 // 让 pdfium 打开、把页数写进报告、再弹窗。参数缺失就按正常模式启动。
+//
+// 截图调试模式（--auto-login）说明：
+//
+// 同上那套参数，但只做「连上 + 登录」，然后停在主界面，不再往下开附件。
+// 用途是给截图验证准备一个已登录的界面：脚本点击登录框在这台测试机上
+// 一直不稳（session 1 的计划任务里拿不到客户区尺寸，算不出坐标），
+// 让应用自己登录比模拟人手可靠。
+//
+//   --auto-login --base http://127.0.0.1:8790 --user admin --pass xxx
+//
+// 与 --preview-demo 互斥，同时给时按 --auto-login 处理。

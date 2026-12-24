@@ -44,7 +44,7 @@ flutter build apk --release        # 发布包（读 android/key.properties 用�
 | --- | --- | --- |
 | Flutter | **3.50.1 / Dart 3.14.0** | SDK 在 `E:\Software\flutter`，未加进系统 PATH |
 | Android SDK | 已装 platform-tools、build-tools、NDK | `cmdline-tools` 缺失，`flutter doctor` 会报缺组件；不影响构建 |
-| JDK | **21** | Android Studio 自带的旧 jbr 缺 `lib/jvm.cfg`；2026 版 jbr 是 JDK 25，Gradle 不认。已 `flutter config --jdk-dir` + `org.gradle.java.home` 双钉 |
+| JDK | **21** | Android Studio 自带的旧 jbr 缺 `lib/jvm.cfg`；2026 版 jbr 是 JDK 25，Gradle 不认。本机用 `flutter config --jdk-dir` 钉住（它会作为 `JAVA_HOME` 传给 Gradle）；**不再把 `org.gradle.java.home` 写进 gradle.properties**，那个绝对路径在 CI runner 上不存在会让 Gradle 直接起不来，CI 由 `setup-java` 提供 JDK 21 |
 | Gradle | **9.3.1** | Flutter 3.50 强制要求 ≥ 9.3.1（低于会直接拒绝构建） |
 | AGP | **9.1.1** | 同上，低于 9.1.1 会被 flutter-gradle-plugin 拒绝 |
 | KGP | **2.2.20** | 2.1.0 对 Gradle 9 / AGP 9 太旧；且 `kotlinOptions.jvmTarget` 已废弃并编译报错，必须改顶层 `kotlin { compilerOptions { ... } }` |
@@ -290,3 +290,42 @@ bash tool/win-remote.sh
 程序能启动但找不到 `data/`，窗口建不出来。
 
 
+
+## 自动构建与发布（GitHub Actions）
+
+`.github/workflows/build-release.yml` 一条流水线负责 Android APK 与 Windows 安装包
+（**不含 iOS**；iOS 没有构建环境，暂不提供产物）。
+
+| 触发 | 发布 | 版本 |
+| --- | --- | --- |
+| push `dev` | 固定预发布 `dev-build`：每次覆盖同一条 Release（prerelease） | `0.1.0-dev.<run_number>` |
+| push `vX.Y.Z` tag（提交在 `main`） | 正式 Release | 原样 tag |
+| push `vX.Y.Z-pre` tag 或 tag 打在 `dev` 的提交上 | prerelease | 原样 tag |
+| 手动 `workflow_dispatch` | 同当前分支/tag 的规则 | 同上 |
+
+一条 Release 挂四个文件：`-android.apk`、`-windows.msix`、`-windows.zip`（免安装版）、
+`SHA256SUMS.txt`。版本号的判定、tag 归属哪条分支，都在 `scripts/ci-meta.sh` 里，
+可以本地复跑：
+
+```bash
+GITHUB_REF_TYPE=branch GITHUB_REF=refs/heads/dev GITHUB_REF_NAME=dev \
+GITHUB_SHA=$(git rev-parse HEAD) GITHUB_RUN_NUMBER=7 GITHUB_OUTPUT=/tmp/out \
+  bash scripts/ci-meta.sh && cat /tmp/out
+```
+
+**运行记录清理**：`scripts/prune-actions-runs.py` 挂在同一条流水线末尾，每个 workflow
+的每个分支只保留最近 5 条（tag 触发的统一归 `tags` 一组，否则 release 记录删不掉）。
+不用定时任务：GitHub 的 schedule 在新建/长期无提交的仓库会被静默暂停。
+
+**签名**：
+
+- Android 用 `secrets.ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` /
+  `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` 在 CI 里还原 `key.properties` 与
+  `tdc-release.jks`；缺 secret 时退回 debug 签名，Release 说明里会标「不可用于发布」。
+- Windows MSIX 用 `msix` 包自带的测试证书（自签），首次安装需在目标机信任证书。
+
+**CI 环境与本地不同之处**：`org.gradle.java.home` 已从 `gradle.properties` 移除
+（绝对是开发机路径，CI 上没有），本机靠 `flutter config --jdk-dir` 传递，
+CI 靠 `actions/setup-java` 的 JDK 21；Android SDK 由 `android-actions/setup-android`
+装 `platforms;android-37.0`、`build-tools;36.0.0`、`ndk;27.0.12077973`。
+`org.gradle.jvmargs` 从 `-Xmx8G` 降到 `-Xmx4G`，私有仓库 runner 只有约 8GB 内存。

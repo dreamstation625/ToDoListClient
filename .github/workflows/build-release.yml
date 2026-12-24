@@ -1,0 +1,406 @@
+name: Build & Release
+
+# 自动构建并发布 Android APK 与 Windows 安装包（不含 iOS）。
+#
+# 触发：
+#   1. push 到 dev：每次推送构建一份 dev 预发布，固定覆盖同一条 Release
+#      （标签 dev-build，prerelease）。版本号 0.1.0-dev.<run_number>。
+#   2. push v* tag：发布正式版或预发布（prerelease），取决于 tag 指向的提交：
+#      - 指向 main 分支上的提交、且 tag 是 vX.Y.Z → 正式版
+#      - 指向 dev 分支上的提交，或 tag 带 -rc.1 这类后缀 → 预发布
+#      （判定逻辑在 scripts/ci-meta.sh，不在这里写死，便于本地复跑验证）
+#   3. workflow_dispatch：手动重跑一次当前配置（只允许在 dev 或 tag 上）。
+#
+# 产物（每条 Release 都挂同一组）：
+#   - todolistclient-<ver>-android.apk       Android 签名 APK
+#   - todolistclient-<ver>-windows.msix      Windows MSIX 安装包（自签证书）
+#   - todolistclient-<ver>-windows.zip       Windows 免安装版（解压即用）
+#   - SHA256SUMS.txt                         以上三者的校验值
+#
+# 签名所需的 secrets（在仓库 Settings → Secrets and variables → Actions 配置）：
+#   ANDROID_KEYSTORE_BASE64   android/tdc-release.jks 的 base64
+#   ANDROID_KEYSTORE_PASSWORD key.properties 里的 storePassword
+#   ANDROID_KEY_ALIAS         key.properties 里的 keyAlias
+#   ANDROID_KEY_PASSWORD      key.properties 里的 keyPassword
+# 缺这些 secret 时仍会构建，但 release APK 会退回 debug 签名并有警告——
+# 那种包不能用于发布，release 说明里会照实标注「非发布签名」。
+on:
+  push:
+    branches: [dev]
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 同一来源（同一分支或同一 tag）连续推送只保留最后一轮，避免旧提交覆盖新发布。
+# 注意 group 里带 ref：dev 与 tag 互不打断。
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.50.1"
+  JAVA_VERSION: "21"
+
+jobs:
+  # 先算版本与发布类型，同时做静态检查与单测。失败就不必花钱构建平台产物。
+  prepare:
+    name: 校验与计算版本
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      kind: ${{ steps.meta.outputs.kind }}
+      version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      msix_version: ${{ steps.meta.outputs.msix_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      artifact_base: ${{ steps.meta.outputs.artifact_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 判定 tag 落在 main 还是 dev 需要两个分支的引用与提交历史。
+          fetch-depth: 0
+
+      - name: 计算版本与发布类型
+        id: meta
+        run: bash scripts/ci-meta.sh
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 安装依赖
+        run: flutter pub get
+
+      - name: 静态检查
+        run: flutter analyze --no-pub
+
+      - name: 单元测试
+        run: flutter test --no-pub
+
+  android:
+    name: Android APK
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # runner 预装的 Android SDK 不会包含新平台与指定 NDK，必须装准：
+      #   - compileSdk 是 37（flutter_local_notifications 要求），platform 包名叫 android-37.0；
+      #   - build-tools 36.0.0 是本地 AGP 9.1.1 实际用的；
+      #   - ndk 27.0.12077973 在 build.gradle.kts 里被显式钉住。
+      # 缺任何一个都会在 Gradle 阶段失败，且报错要翻半天才看懂。
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platforms;android-37.0
+            build-tools;36.0.0
+            ndk;27.0.12077973
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 安装依赖
+        run: flutter pub get
+
+      # 还原发布签名。key.properties 与 keystore 都不入库，CI 从 secrets 写回。
+      # 缺 secret 时不报错（构建继续、退回 debug 签名），由后面的步骤在
+      # 产物说明里标注；不让「secret 没配」把整条流水线卡成红色。
+      - name: 还原 Android 签名配置
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::warning::缺少 Android 签名 secrets，release APK 将退回 debug 签名，不可用于发布"
+            echo "SIGNED=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > android/tdc-release.jks
+          {
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "storeFile=tdc-release.jks"
+          } > android/key.properties
+          echo "SIGNED=true" >> "$GITHUB_OUTPUT"
+
+      - name: 构建 release APK
+        run: |
+          flutter build apk --release \
+            --build-name "${{ needs.prepare.outputs.version }}" \
+            --build-number "${{ needs.prepare.outputs.build_number }}"
+
+      # 签名缺失时把状态带进发布说明：在 Release 页上就能看到这包能不能发，
+      # 不用翻构建日志。写出到 artifact 的路径由 publish 读取。
+      - name: 记录签名状态
+        run: |
+          mkdir -p out
+          if [ "${{ steps.signing.outputs.SIGNED }}" = "true" ]; then
+            echo "signed" > out/android-signing.txt
+          else
+            echo "debug（缺 secrets，不可用于发布）" > out/android-signing.txt
+          fi
+
+      - name: 校验 APK 签名
+        if: steps.signing.outputs.SIGNED == 'true'
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" | head -8
+
+      - name: 整理产物
+        run: |
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "out/${{ needs.prepare.outputs.artifact_base }}-android.apk"
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: |
+            out/*.apk
+            out/android-signing.txt
+          retention-days: 5
+          if-no-files-found: error
+
+  windows:
+    name: Windows 安装包
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 安装依赖
+        run: flutter pub get
+
+      - name: 构建 Windows release
+        run: |
+          flutter build windows --release `
+            --build-name "${{ needs.prepare.outputs.version }}" `
+            --build-number "${{ needs.prepare.outputs.build_number }}"
+
+      # MSIX 用 msix 包自带的测试证书签名（自签）。publisher 已在 pubspec.yaml 里
+      # 固定为 CN=ToDoListClient；msix:create 检测到没有 certificate_path 时会自动
+      # 用内置测试证书，所以这里不需要额外 secret。正式对外分发需换受信任证书，
+      # 这一点在 Release 说明里明确写出。
+      - name: 生成 MSIX
+        run: |
+          dart run msix:create `
+            --build-windows false `
+            --version "${{ needs.prepare.outputs.msix_version }}" `
+            --output-name "${{ needs.prepare.outputs.artifact_base }}-windows"
+
+      - name: 整理产物
+        shell: pwsh
+        run: |
+          $base = "${{ needs.prepare.outputs.artifact_base }}"
+          $msix = "build/windows/x64/runner/Release/$base-windows.msix"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item $msix out/
+          # 把 msix 从 Release 目录移走再打 zip：msix 就在这个目录里，
+          # 不先移走会被一起打进免安装版，体积翻倍还多一份重复产物。
+          Remove-Item $msix -Force
+          # 免安装版：把 Release 目录整体打 zip（缺任何一个 DLL 都跑不起来，
+          # 所以打整个目录而不是单挑 exe）。
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" `
+            -DestinationPath "out/$base-windows.zip" -Force
+          Get-ChildItem out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: out/*
+          retention-days: 5
+          if-no-files-found: error
+
+  # 只有主发布（dev 或 tag）才建 Release；PR 之类不会触发本 workflow。
+  publish:
+    name: 发布 Release
+    needs: [prepare, android, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: out
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-packages
+          path: out
+
+      - name: 生成校验值
+        run: |
+          cd out
+          # android-signing.txt 是给发布说明用的元信息，不该作为交付物挂上去。
+          if [ -f android-signing.txt ]; then
+            cat android-signing.txt > "$GITHUB_WORKSPACE/android-signing.txt"
+            rm -f android-signing.txt
+          fi
+          # 先列文件再算：`sha256sum ./* > SHA256SUMS.txt` 会让输出重定向
+          # 先建出空文件、被 glob 一起算进去（自哈希一行，看着像坏了）。
+          sha256sum $(ls | grep -v '^SHA256SUMS.txt$') > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 确认交付物齐全
+        run: |
+          cd out
+          for f in *-android.apk *-windows.msix *-windows.zip SHA256SUMS.txt; do
+            test -s "$f" || { echo "::error::缺少交付物 $f"; ls -la; exit 1; }
+          done
+          ls -la
+
+      - name: 生成发布说明
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARTIFACT_BASE: ${{ needs.prepare.outputs.artifact_base }}
+          KIND: ${{ needs.prepare.outputs.kind }}
+          IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          {
+            if [ "$KIND" = "dev" ]; then
+              echo "## dev 构建"
+              echo
+              echo "- 分支：\`dev\`"
+              echo "- 提交：[\`${GITHUB_SHA::8}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
+              echo "- 版本：\`${VERSION}\`"
+              echo "- 构建时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              echo
+              echo "> 这是每次推送 \`dev\` 都会覆盖的预发布版本，不要用于正式数据。"
+              echo "> Windows MSIX 用自签测试证书签名，安装前需信任该证书。"
+            else
+              echo "## ${VERSION}"
+              echo
+              if [ "$IS_PRE" = "true" ]; then
+                echo "> 预发布版本（来自 dev 分支，或标签带预发布后缀）。"
+                echo
+              fi
+              prev=$(git describe --tags --abbrev=0 "${RELEASE_TAG}^" 2>/dev/null || true)
+              if [ -n "$prev" ]; then
+                echo "自 \`${prev}\` 以来的变更："
+                echo
+                git log --no-merges --pretty='- %s (%h)' "${prev}..${RELEASE_TAG}"
+              else
+                echo "首个版本。"
+                echo
+                git log --no-merges --pretty='- %s (%h)' -15
+              fi
+            fi
+            echo
+            echo "## 交付物"
+            echo
+            echo "| 文件 | 说明 |"
+            echo "| --- | --- |"
+            echo "| \`${ARTIFACT_BASE}-android.apk\` | Android 安装包 |"
+            echo "| \`${ARTIFACT_BASE}-windows.msix\` | Windows 安装包（MSIX，自签证书） |"
+            echo "| \`${ARTIFACT_BASE}-windows.zip\` | Windows 免安装版，解压即用 |"
+            echo "| \`SHA256SUMS.txt\` | 以上文件的 SHA-256 |"
+            echo
+            signing="$(cat "${GITHUB_WORKSPACE}/android-signing.txt" 2>/dev/null || echo '未知')"
+            echo "- Android APK 签名：${signing}"
+            echo
+
+            echo "Windows MSIX 为自签证书签名，首次安装前需在本机信任证书（详见仓库 docs/开发文档.md）。"
+            echo "iOS 暂不提供构建产物。"
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: 覆盖 dev 固定预发布
+        if: needs.prepare.outputs.kind == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          # dev 固定使用 dev-build 这一条 Release：先删后建，保证说明与
+          # 提交号始终指向本次构建，也避免历史记录越堆越多。
+          gh release delete "$RELEASE_TAG" --yes --cleanup-tag 2>/dev/null || true
+          # cleanup-tag 会删掉远端 dev-build 标签；若存在同名分支/标签残留，
+          # 重新指向当前提交即可（dev-build 只是 Release 的锚点，不承载语义）。
+          gh release create "$RELEASE_TAG" out/* \
+            --title "dev (${VERSION})" \
+            --notes-file release-notes.md \
+            --prerelease \
+            --target "$GITHUB_SHA"
+
+      - name: 创建版本 Release
+        if: needs.prepare.outputs.kind == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          IS_PRE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          # 重跑同一条 tag（workflow_dispatch 或重复推送同 tag）时先清掉旧的
+          # Release，但**保留 tag 本身**（tag 由触发者推送，语义在 tag 上）。
+          gh release delete "$RELEASE_TAG" --yes 2>/dev/null || true
+          FLAGS=""
+          if [ "$IS_PRE" = "true" ]; then
+            FLAGS="--prerelease"
+          fi
+          # 标签是触发者推送的，不要再传 --target。
+          gh release create "$RELEASE_TAG" out/* \
+            --title "$RELEASE_TAG" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            $FLAGS
+
+  # 清理运行记录：每个 workflow 的每个分支只保留最近 5 条。
+  #
+  # 挂在发布链末尾而不是单独的定时 workflow：GitHub 的 schedule 不可靠
+  # （新建仓库/长期无提交会被静默暂停，高峰期 cron 会被丢弃）；挂在每次
+  # 发布上等于「有构建就一定清」，且复用同一次运行，不额外产生记录。
+  # `if: always()`：即使前面的构建失败，也照样清掉积压的历史记录。
+  prune:
+    name: 清理运行记录
+    needs: [prepare, android, windows, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 删除超额运行记录
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEEP: "5"
+          # 当前运行此刻还是 in_progress，不在 status=completed 结果里，
+          # 跑完会多出一条；不显式扣掉这个名额的话 KEEP=5 最终会剩 6 条。
+          RUN_ID: ${{ github.run_id }}
+        run: python3 scripts/prune-actions-runs.py

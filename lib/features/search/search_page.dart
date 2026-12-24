@@ -221,6 +221,21 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
+  Future<void> _pickToday(Task task) async {
+    try {
+      await widget.state.api.pickToday(task.id);
+      widget.state.bumpRevision();
+      if (mounted) widget.toast.show('已加入今天');
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isUnauthorized) {
+        await widget.state.handleUnauthorized();
+        return;
+      }
+      widget.toast.error(e.message);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context).colors;
@@ -361,12 +376,16 @@ class _SearchPageState extends State<SearchPage> {
           ),
           for (var i = 0; i < entry.value.length; i++)
             TaskRow(
+              onPickToday: () => _pickToday(entry.value[i]),
               key: ValueKey(entry.value[i].id),
               task: entry.value[i],
               showProject: true,
               projectLabel: _projectNames[entry.value[i].projectId],
               busy: _pendingId == entry.value[i].id,
-              onOpen: () => TaskDetailPage.show(context, widget.state, widget.toast, entry.value[i].id),
+              onOpen: () async {
+                await TaskDetailPage.show(context, widget.state, widget.toast, entry.value[i].id);
+                if (mounted && _query.isNotEmpty) await _run();
+              },
               onToggle: () => _toggle(entry.value[i]),
             ),
         ],

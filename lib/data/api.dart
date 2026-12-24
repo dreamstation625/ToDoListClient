@@ -28,6 +28,21 @@ class Api {
     return Account.fromJson(r.asMap);
   }
 
+  /// 修改密码。
+  ///
+  /// 成功返回 204；成功后服务端保留当前会话、撤销其他设备的会话。
+  /// `account.password_mismatch` 是 400 而不是 401——旧密码填错不能让
+  /// 客户端当成会话失效跳回登录页（那会把用户当前页面的输入全丢掉）。
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await client.send('POST', '/api/v1/me/password', body: {
+      'currentPassword': currentPassword,
+      'newPassword': newPassword,
+    });
+  }
+
   /// 登录。成功后 Cookie 与 CSRF 已由 [ApiClient] 捕获。
   Future<Account> login(String username, String password) async {
     await client.send('POST', '/api/v1/sessions', body: {
@@ -105,6 +120,13 @@ class Api {
     });
   }
 
+  /// 删除项目。服务端要求项目为空（没有任务和子项目）才能删，
+  /// 否则返回 409 + `project.not_empty`，`message` 里带剩余数量。
+  /// `version` 走查询参数，与任务/提醒的删除一致。
+  Future<void> deleteProject(String id, {required int version}) async {
+    await client.send('DELETE', '/api/v1/projects/$id?version=$version');
+  }
+
   /* --- 任务 ----------------------------------------------------------- */
 
   /// 查询任务。
@@ -112,6 +134,38 @@ class Api {
   /// 空值一律不写进查询串：后端把 `?search=` 当成「检索空关键字」，
   /// 与「不筛选」不等价，会一条都查不到。
   Future<TaskListPage> tasks({
+    String? projectId,
+    bool includeSubprojects = false,
+    List<TaskStatus> status = const [],
+    int? priority,
+    String? search,
+    String? from,
+    String? to,
+    bool? overdue,
+    String? sort,
+    bool descending = false,
+    int limit = 100,
+    String? cursor,
+  }) async {
+    return TaskListPage.fromJson(await tasksRaw(
+      projectId: projectId,
+      includeSubprojects: includeSubprojects,
+      status: status,
+      priority: priority,
+      search: search,
+      from: from,
+      to: to,
+      overdue: overdue,
+      sort: sort,
+      descending: descending,
+      limit: limit,
+      cursor: cursor,
+    ));
+  }
+
+  /// 任务列表的原始响应。给离线缓存用：存服务端原样 JSON，
+  /// 理由同 [myDayRaw]（避免手写 toJson 漏字段）。
+  Future<Map<String, dynamic>> tasksRaw({
     String? projectId,
     bool includeSubprojects = false,
     List<TaskStatus> status = const [],
@@ -140,12 +194,18 @@ class Api {
       if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
     };
     final r = await client.send('GET', '/api/v1/tasks${_qs(q)}');
-    return TaskListPage.fromJson(r.asMap);
+    return r.asMap;
   }
 
   Future<Task> task(String id) async {
     final r = await client.send('GET', '/api/v1/tasks/$id');
     return Task.fromJson(r.asMap);
+  }
+
+  /// 单条任务的原始响应。给离线缓存用。
+  Future<Map<String, dynamic>> taskRaw(String id) async {
+    final r = await client.send('GET', '/api/v1/tasks/$id');
+    return r.asMap;
   }
 
   Future<Task> createTask({
@@ -247,6 +307,9 @@ class Api {
     return MyDay.fromJson(r.asMap);
   }
 
+  /// 手动加入今天。语义上就是 [myDayPick]，单独取名只是为了调用点读得顺。
+  Future<MyDay> pickToday(String taskId) => myDayPick(taskId);
+
   /// 只压制当天，不删任务、不改状态。第二天仍在区间内会重新出现。
   Future<MyDay> myDayDismiss(String taskId, {String? date}) async {
     final r = await client.send('POST', '/api/v1/my-day/dismiss', body: {
@@ -256,9 +319,13 @@ class Api {
     return MyDay.fromJson(r.asMap);
   }
 
+  /// 移出手动加入今天的那一条。
+  ///
+  /// 服务端直接返回变更后的整份首页，直接解析它而不是再发一次 GET：
+  /// 两次往返之间数据可能已经变了，而且离线时第一次成功、第二次白发。
   Future<MyDay> myDayRemove(String taskId) async {
-    await client.send('DELETE', '/api/v1/my-day/$taskId');
-    return myDay();
+    final r = await client.send('DELETE', '/api/v1/my-day/$taskId');
+    return MyDay.fromJson(r.asMap);
   }
 
   Future<MyDay> carryOver({
@@ -700,6 +767,30 @@ class Api {
   /// DELETE 带正文在部分代理与 fetch 实现里会被丢弃）。
   Future<void> deleteReminder(String id, {required int version}) async {
     await client.send('DELETE', '/api/v1/reminders/$id?version=$version');
+  }
+
+  /// 临时延后一条提醒到 [until]（UTC）。`until` 为 null 表示取消延后。
+  ///
+  /// 这个动作不改规则本身、不动 `version`：两台设备先后点延后不该冲突。
+  Future<Reminder> snoozeReminder(String id, {DateTime? until}) async {
+    final r = await client.send('POST', '/api/v1/reminders/$id/snooze', body: {
+      'until': until == null
+          ? ''
+          : until.toUtc().toIso8601String().replaceFirst(RegExp(r'\.\d+'), ''),
+    });
+    return Reminder.fromJson(r.asMap);
+  }
+
+  /// 某任务的提醒发送历史，最近的在前面。
+  Future<List<ReminderJob>> reminderJobs(String taskId, {int limit = 30}) async {
+    final r = await client.send(
+      'GET',
+      '/api/v1/tasks/$taskId/reminder-jobs?limit=$limit',
+    );
+    return (r.asMap['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => ReminderJob.fromJson(e.cast<String, dynamic>()))
+        .toList();
   }
 
   /* --- 回收站 --------------------------------------------------------- */

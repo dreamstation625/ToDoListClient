@@ -178,6 +178,37 @@ void main() {
       expect(day.overdueTotal, 5);
     });
 
+    test('手动加入单独成组，不同时出现在今天计划里', () {
+      final day = MyDay.fromJson({
+        'date': '2026-12-02',
+        'items': [
+          {'id': 's', 'title': '今天的', 'sources': ['scheduled']},
+          {'id': 'p', 'title': '我加的', 'sources': ['picked'], 'picked': true},
+          {
+            'id': 'sp',
+            'title': '手动加入又撞上排期',
+            'sources': ['scheduled', 'picked'],
+            'picked': true,
+          },
+          {
+            'id': 'op',
+            'title': '手动加入又逾期',
+            'sources': ['overdue', 'picked'],
+            'picked': true,
+          },
+        ],
+        'scheduledCount': 2,
+        'overdueCount': 1,
+        'overdueTotal': 1,
+        'hasMoreOverdue': false,
+      });
+      // 手动加入组只放「不命中任何自动规则」的条目：否则同一条会在
+      // 「今天」和「手动加入」里各出现一次。
+      expect(day.picked.map((e) => e.task.id), ['p']);
+      expect(day.scheduled.map((e) => e.task.id), ['s', 'sp']);
+      expect(day.overdue.map((e) => e.task.id), ['op']);
+    });
+
     test('日历按开始日期分桶，全天排在前', () {
       final w = CalendarWindow.fromJson({
         'from': '2026-12-01',

@@ -272,14 +272,16 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
                           height: cellHeight,
                           colors: c,
                           maxRows: _week ? 20 : 3,
-                          onOpen: (entry) {
+                          onOpen: (entry) async {
                             if (entry.id != null && !entry.isEvent) {
-                              TaskDetailPage.show(
+                              await TaskDetailPage.show(
                                 context,
                                 widget.state,
                                 widget.toast,
                                 entry.id!,
                               );
+                              // 详情里可能改排期或删除，回来重取当前窗口。
+                              if (mounted) await _load();
                             }
                           },
                         ),
@@ -575,14 +577,15 @@ extension on _CalendarViewState {
                             _WeekRow(
                               entry: e,
                               colors: c,
-                              onTap: () {
+                              onTap: () async {
                                 if (e.id != null && !e.isEvent) {
-                                  TaskDetailPage.show(
+                                  await TaskDetailPage.show(
                                     context,
                                     widget.state,
                                     widget.toast,
                                     e.id!,
                                   );
+                                  if (mounted) await _load();
                                 }
                               },
                             ),

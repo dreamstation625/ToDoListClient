@@ -71,7 +71,10 @@ class NotificationService {
       _available =
           await _plugin.initialize(
             settings: const InitializationSettings(
-              android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+              // 通知小图标必须是单色 drawable：直接给彩色启动图标时
+              // Android 5.0+ 会把它整块涂白，通知栏只剩一个白方块。
+              // ic_stat_todo 是用品牌云朵轮廓做的白色单色位图。
+              android: AndroidInitializationSettings('ic_stat_todo'),
               iOS: darwin,
               macOS: darwin,
               windows: WindowsInitializationSettings(

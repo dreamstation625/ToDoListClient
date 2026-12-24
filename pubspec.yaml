@@ -61,6 +61,8 @@ flutter:
 
   assets:
     - assets/fonts/SourceSerif4-LICENSE.md
+    # 品牌标识：取自 ToDoListCloud 的 todolistcloud.svg 渲染结果。
+    - assets/brand/
 
 # Windows 安装包（MSIX）。
 #

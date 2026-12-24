@@ -150,10 +150,21 @@ void _reminderSyncTests() {
   late int secondPageError;
   late List<Map<String, Object?>> secondPageRules;
 
-  Map<String, Object?> rule(String id, DateTime at, {bool enabled = true}) => {
-    'rule': {'id': id, 'triggerKind': 'at_time', 'enabled': enabled},
-    'fire': {'nextFireAt': at.toIso8601String()},
-  };
+  Map<String, Object?> rule(
+    String id,
+    DateTime at, {
+    bool enabled = true,
+    DateTime? snoozedUntil,
+  }) =>
+      {
+        'rule': {
+          'id': id,
+          'triggerKind': 'at_time',
+          'enabled': enabled,
+          if (snoozedUntil != null) 'snoozedUntil': snoozedUntil.toIso8601String(),
+        },
+        'fire': {'nextFireAt': at.toIso8601String()},
+      };
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -250,6 +261,21 @@ void _reminderSyncTests() {
     await state.syncReminders();
     expect(notifications.pending, {firstId: future});
     expect(state.reminderSyncFailed, isFalse);
+  });
+
+  test('延后中的提醒不登记本机通知，取消延后后恢复', () async {
+    // 服务端延后期间不排作业，但 fire.nextFireAt 仍存在。
+    // 本机若照它排，用户点了「延后」手机仍会按原时刻响。
+    secondPageRules = [
+      rule('b', future, snoozedUntil: future.add(const Duration(hours: 2))),
+    ];
+    await state.syncReminders();
+    expect(notifications.pending.containsKey(secondId), isFalse);
+    expect(notifications.pending.containsKey(firstId), isTrue);
+
+    secondPageRules = [rule('b', future)];
+    await state.syncReminders();
+    expect(notifications.pending, {firstId: future, secondId: future});
   });
 
   test('同步遇到 401 时撤掉旧账号的安排', () async {

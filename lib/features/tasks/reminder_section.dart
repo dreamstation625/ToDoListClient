@@ -37,6 +37,9 @@ class ReminderSection extends StatefulWidget {
 
 class _ReminderSectionState extends State<ReminderSection> {
   List<Reminder> _items = const [];
+  List<ReminderJob> _jobs = const [];
+  bool _jobsOpen = false;
+  bool _jobsLoading = false;
   bool _loading = true;
   String? _error;
   String? _busyId;
@@ -59,6 +62,7 @@ class _ReminderSectionState extends State<ReminderSection> {
         _items = list;
         _loading = false;
       });
+      if (_jobsOpen) await _loadJobs();
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {
@@ -162,6 +166,84 @@ class _ReminderSectionState extends State<ReminderSection> {
     }
   }
 
+  /// 「延后」：临时忽略到明天 09:00（与 Web 版一致）。
+  ///
+  /// 这个动作不动规则本身也不动 version：两台设备先后点延后不该冲突。
+  /// 延后期间服务端不排作业，本机同步也要跳过（见 AppState 里的过滤）。
+  Future<void> _snooze(Reminder r) async {
+    final now = DateTime.now();
+    final until = DateTime(now.year, now.month, now.day + 1, 9);
+    setState(() => _busyId = r.id);
+    try {
+      await widget.state.api.snoozeReminder(r.id, until: until);
+      unawaited(widget.state.syncReminders());
+      if (!mounted) return;
+      if (_jobsOpen) await _loadJobs();
+      await _load();
+      if (mounted) widget.toast.show('已延后到明天 09:00');
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isUnauthorized) {
+        await widget.state.handleUnauthorized();
+        return;
+      }
+      widget.toast.error(e.message);
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _cancelSnooze(Reminder r) async {
+    setState(() => _busyId = r.id);
+    try {
+      await widget.state.api.snoozeReminder(r.id);
+      unawaited(widget.state.syncReminders());
+      if (!mounted) return;
+      await _load();
+      if (mounted) widget.toast.show('已取消延后');
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isUnauthorized) {
+        await widget.state.handleUnauthorized();
+        return;
+      }
+      widget.toast.error(e.message);
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _loadJobs() async {
+    setState(() {
+      _jobsLoading = true;
+      _jobsOpen = true;
+    });
+    try {
+      final list = await widget.state.api.reminderJobs(widget.taskId);
+      if (!mounted) return;
+      setState(() {
+        _jobs = list;
+        _jobsLoading = false;
+      });
+    } catch (_) {
+      // 发送历史拉不到不该影响提醒本身的增删。
+      if (!mounted) return;
+      setState(() {
+        _jobs = const [];
+        _jobsLoading = false;
+      });
+    }
+  }
+
+  /// 展开时重取一次（期间可能有新的投递），收起只是本地折叠。
+  void _toggleJobs() {
+    if (_jobsOpen) {
+      setState(() => _jobsOpen = false);
+    } else {
+      _loadJobs();
+    }
+  }
+
   Future<void> _delete(Reminder r) async {
     setState(() => _busyId = r.id);
     try {
@@ -228,8 +310,89 @@ class _ReminderSectionState extends State<ReminderSection> {
               onToggle: () => _toggle(r),
               onEdit: () => _edit(r),
               onDelete: () => _delete(r),
+              onSnooze: () => _snooze(r),
+              onCancelSnooze: () => _cancelSnooze(r),
             ),
+        if (_items.isNotEmpty) ...[
+          const SizedBox(height: Space.x2),
+          GestureDetector(
+            onTap: _toggleJobs,
+            behavior: HitTestBehavior.opaque,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: Space.x1),
+              child: Text(
+                _jobsOpen ? '收起发送记录' : '查看发送记录',
+                style: Type.tiny(c).copyWith(color: c.ink3),
+              ),
+            ),
+          ),
+          if (_jobsOpen) _jobsBlock(c),
+        ],
       ],
+    );
+  }
+
+  Widget _jobsBlock(AppColors c) {
+    if (_jobsLoading) {
+      return Padding(
+        padding: const EdgeInsets.only(top: Space.x1),
+        child: Text('读取发送记录…', style: Type.tiny(c).copyWith(color: c.ink4)),
+      );
+    }
+    if (_jobs.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: Space.x1),
+        child: Text('还没有发送记录。', style: Type.tiny(c).copyWith(color: c.ink4)),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.x1),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final j in _jobs)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    j.state.label,
+                    style: Type.tiny(c).copyWith(
+                      color: switch (j.state) {
+                        ReminderJobState.sent => c.ok,
+                        ReminderJobState.failed => c.danger,
+                        ReminderJobState.canceled => c.warn,
+                        _ => c.ink3,
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: Space.x2),
+                  Expanded(
+                    child: Text(
+                      [
+                        channelLabel(j.channel),
+                        if (j.fireAt != null)
+                          '${relativeDay(isoDate(j.fireAt!))} ${clockTime(j.fireAt!)}',
+                        if (j.attempts > 1) '第 ${j.attempts} 次',
+                        if (j.isNudge) '逾期催办',
+                      ].join(' · '),
+                      style: Type.tiny(c).copyWith(color: c.ink4),
+                    ),
+                  ),
+                  if (j.lastError != null)
+                    Flexible(
+                      child: Text(
+                        j.lastError!,
+                        style: Type.tiny(c).copyWith(color: c.danger),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -241,6 +404,8 @@ class _ReminderRow extends StatefulWidget {
     required this.onToggle,
     required this.onEdit,
     required this.onDelete,
+    required this.onSnooze,
+    required this.onCancelSnooze,
   });
 
   final Reminder reminder;
@@ -248,6 +413,8 @@ class _ReminderRow extends StatefulWidget {
   final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback onSnooze;
+  final VoidCallback onCancelSnooze;
 
   @override
   State<_ReminderRow> createState() => _ReminderRowState();
@@ -294,8 +461,17 @@ class _ReminderRowState extends State<_ReminderRow> {
                   const SizedBox(height: 2),
                   // 状态行。会响就说到点时间，不会响就说原因。
                   // 这是整个提醒功能里最容易被漏掉、也最影响可用性的一行。
+                  //
+                  // 延后优先于 nextFireAt：服务端算 fire 时不看 snoozedUntil，
+                  // 延后中的规则仍会带一个 nextFireAt，照它显示会给人
+                  // 「延后了但还会按原时刻响」的错觉。
                   if (!r.enabled)
                     Text('已停用', style: Type.tiny(c).copyWith(color: c.ink4))
+                  else if (r.snoozedUntil != null && r.isSnoozed)
+                    Text(
+                      '已延后到 ${relativeDay(isoDate(r.snoozedUntil!))} ${clockTime(r.snoozedUntil!)}',
+                      style: Type.tiny(c).copyWith(color: c.warn, height: 1.4),
+                    )
                   else if (r.skipReason != null && r.skipReason!.isNotEmpty)
                     Text(
                       '不会响：${_skipReasonText(r.skipReason!)}',
@@ -333,6 +509,15 @@ class _ReminderRowState extends State<_ReminderRow> {
                 duration: Motion.hover,
                 child: Row(
                   children: [
+                    if (r.enabled)
+                      _MiniAction(
+                        icon: r.isSnoozed
+                            ? Icons.notifications_paused_rounded
+                            : Icons.snooze_rounded,
+                        tooltip: r.isSnoozed ? '取消延后' : '延后到明天 09:00',
+                        onTap: r.isSnoozed ? widget.onCancelSnooze : widget.onSnooze,
+                        accent: r.isSnoozed,
+                      ),
                     _MiniAction(
                       icon: r.enabled ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
                       tooltip: r.enabled ? '停用' : '启用',

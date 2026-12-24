@@ -19,17 +19,26 @@ class QuickAddSheet extends StatefulWidget {
     required this.state,
     required this.toast,
     this.initialProjectId,
+    this.pickToday = false,
   });
 
   final AppState state;
   final ToastCenter toast;
   final String? initialProjectId;
 
+  /// 新建后顺手把任务加入「我的一天」。
+  ///
+  /// 在「我的一天」页新建时打开：用户是在这一页敲下的标题，
+  /// 预期它出现在今天——只落进项目里还得再去挑一次，等于没完成
+  /// 这次操作。Web 版也是这个行为（MyDayView.onCreated）。
+  final bool pickToday;
+
   static Future<void> show(
     BuildContext context,
     AppState state,
     ToastCenter toast, {
     String? projectId,
+    bool pickToday = false,
   }) {
     final wide = MediaQuery.sizeOf(context).width >= 720;
     if (wide) {
@@ -46,6 +55,7 @@ class QuickAddSheet extends StatefulWidget {
               state: state,
               toast: toast,
               initialProjectId: projectId,
+              pickToday: pickToday,
             ),
           ),
         ),
@@ -61,6 +71,7 @@ class QuickAddSheet extends StatefulWidget {
           state: state,
           toast: toast,
           initialProjectId: projectId,
+          pickToday: pickToday,
         ),
       ),
     );
@@ -110,7 +121,18 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
     if (text.isEmpty || _saving) return;
     setState(() => _saving = true);
     try {
-      await widget.state.api.createTask(title: text, projectId: _projectId);
+      final created = await widget.state.api.createTask(
+        title: text,
+        projectId: _projectId,
+      );
+      if (widget.pickToday) {
+        try {
+          await widget.state.api.pickToday(created.id);
+        } catch (_) {
+          // 任务已经建好了，pick 失败不该把整次新建判成失败——
+          // 重新打开「我的一天」还能看到它在项目里。
+        }
+      }
       widget.state.bumpRevision();
       if (!mounted) return;
       widget.toast.show('已加入');

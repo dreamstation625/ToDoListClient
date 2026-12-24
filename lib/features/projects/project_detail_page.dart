@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../app/toast.dart';
 import '../connect/connect_page.dart' show GhostButton;
+import '../../data/api_client.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
@@ -106,13 +107,27 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       _tasksError = null;
     });
     try {
-      final page = await widget.state.api.tasks(
-        projectId: widget.project.id,
-        includeSubprojects: true,
-        status: _statusFilter.toList(),
-        sort: _sort.isEmpty ? null : _sort,
-        descending: _descending,
-        limit: 200,
+      // 项目内任务列表同样走缓存回退：断网时点进项目仍能看到上次的任务。
+      // 缓存键带上筛选与排序：换筛选条件后命中的是另一组结果，
+      // 不区分键会把上一组结果当成新条件下的缓存。
+      final key = 'project:${widget.project.id}:'
+          '${_statusFilter.map((s) => s.wire).join(',')}:'
+          '$_sort:$_descending';
+      final page = await widget.state.cached<TaskListPage>(
+        key: key,
+        fetch: () async {
+          final raw = await widget.state.api.tasksRaw(
+            projectId: widget.project.id,
+            includeSubprojects: true,
+            status: _statusFilter.toList(),
+            sort: _sort.isEmpty ? null : _sort,
+            descending: _descending,
+            limit: 200,
+          );
+          return (value: TaskListPage.fromJson(raw), snapshot: raw);
+        },
+        decode: (json) =>
+            TaskListPage.fromJson((json as Map).cast<String, dynamic>()),
       );
       if (!mounted) return;
       setState(() {
@@ -167,9 +182,127 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
     }
   }
 
-  void _newTaskIn(BuildContext context) {
-    QuickAddSheet.show(context, widget.state, widget.toast,
+  Future<void> _pickToday(Task task) async {
+    try {
+      await widget.state.api.pickToday(task.id);
+      widget.state.bumpRevision();
+      if (mounted) widget.toast.show('已加入今天');
+    } catch (e) {
+      if (mounted) widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _newTaskIn(BuildContext context) async {
+    await QuickAddSheet.show(context, widget.state, widget.toast,
         projectId: widget.project.id);
+    if (mounted) await _loadTasks();
+  }
+
+  Future<void> _rename() async {
+    final name = await _promptName(
+      title: '重命名项目',
+      initial: widget.project.name,
+    );
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      await widget.state.api.renameProject(
+        widget.project.id,
+        name: name.trim(),
+        version: widget.project.version,
+      );
+      widget.state.bumpRevision();
+      if (!mounted) return;
+      widget.toast.show('已重命名');
+      // 项目对象是上一页传进来的快照，改名后本页标题还是旧名，
+      // 退回去让列表重新拉。
+      Navigator.of(context).maybePop();
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _deleteProject() async {
+    final c = AppTheme.of(context).colors;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: c.surface,
+        title: Text('删除这个项目？', style: Type.title(c)),
+        content: Text(
+          '项目必须为空才能删除。删除后进入回收站，30 天内可恢复。',
+          style: Type.small(c),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text('取消', style: Type.small(c)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text('删除', style: Type.small(c).copyWith(color: c.danger)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.state.api.deleteProject(
+        widget.project.id,
+        version: widget.project.version,
+      );
+      widget.state.bumpRevision();
+      if (!mounted) return;
+      widget.toast.show('已删除项目');
+      Navigator.of(context).maybePop();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      // project.not_empty 的 message 已带「还有 N 个任务和 M 个子项目」，
+      // 直接展示即可，不另拼文案。
+      widget.toast.error(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error(e.toString());
+    }
+  }
+
+  Future<String?> _promptName({
+    required String title,
+    required String initial,
+  }) {
+    final c = AppTheme.of(context).colors;
+    final controller = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: c.surface,
+        title: Text(title, style: Type.title(c)),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: Type.body(c),
+          decoration: InputDecoration(
+            hintText: '项目名',
+            hintStyle: Type.body(c).copyWith(color: c.ink4),
+            enabledBorder:
+                UnderlineInputBorder(borderSide: BorderSide(color: c.line)),
+            focusedBorder:
+                UnderlineInputBorder(borderSide: BorderSide(color: c.ink)),
+          ),
+          onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text('取消', style: Type.small(c)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: Text('保存', style: Type.small(c).copyWith(color: c.ink)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -237,6 +370,19 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(child: Text(name, style: Type.displayMedium(c))),
+            if (!widget.project.isInbox) ...[
+              GhostButton(
+                label: '重命名',
+                onTap: _rename,
+              ),
+              const SizedBox(width: Space.x2),
+              GhostButton(
+                label: '删除',
+                danger: true,
+                onTap: _deleteProject,
+              ),
+              const SizedBox(width: Space.x2),
+            ],
             GhostButton(
               label: '+ 新建',
               onTap: () => _newTaskIn(context),
@@ -304,14 +450,19 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
             key: ValueKey(task.id),
             task: task,
             busy: _pendingId == task.id,
-            onOpen: () => TaskDetailPage.show(
-              context,
-              widget.state,
-              widget.toast,
-              task.id,
-            ),
+            onOpen: () async {
+              await TaskDetailPage.show(
+                context,
+                widget.state,
+                widget.toast,
+                task.id,
+              );
+              // 详情里可能改标题、改状态或删除；回来时列表要保持一致。
+              if (mounted) await _loadTasks();
+            },
             onToggle: () => _toggle(task),
             onStart: () => _start(task),
+            onPickToday: () => _pickToday(task),
           );
         },
       ),

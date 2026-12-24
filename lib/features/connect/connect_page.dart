@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../design/app_theme.dart';
+import '../../design/brand.dart';
 import '../../design/tokens.dart';
 
 /// 连接实例。
@@ -56,6 +57,10 @@ class _ConnectPageState extends State<ConnectPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        // 品牌标识放在标题上方：这是用户看到的第一屏，
+        // 先认得出「这是待办」比先看到「连接」更自然。
+        const BrandMark(size: 28),
+        const SizedBox(height: Space.x4),
         Text('连接', style: Type.label(c)),
         const SizedBox(height: Space.x3),
         Text(

@@ -15,6 +15,9 @@ import '../tasks/task_row.dart';
 import '../../app/home_shell.dart';
 import '../../app/toast.dart';
 
+/// 「我的一天」里分组的来源。
+enum _GroupMode { scheduled, picked }
+
 /// 我的一天。
 ///
 /// 首页要回答的问题只有一个：今天该做什么。所以这一页没有欢迎语、
@@ -182,6 +185,20 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     }
   }
 
+  /// 移出手动加入的那一条。只撤销「今天做」的记录，任务本身还在原项目。
+  Future<void> _unpick(MyDayItem item) async {
+    try {
+      final day = await widget.state.api.myDayRemove(item.task.id);
+      widget.state.bumpRevision();
+      if (!mounted) return;
+      setState(() => _day = day);
+      widget.toast.show('已移出今天');
+    } catch (e) {
+      if (!mounted) return;
+      widget.toast.error(e.toString());
+    }
+  }
+
   Future<void> _carryAll() async {
     final day = _day;
     if (day == null || day.carriedOver.isEmpty) return;
@@ -303,6 +320,15 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
                 items: _day!.scheduled,
                 first: _day!.overdue.isEmpty,
               ),
+            if (_day!.picked.isNotEmpty)
+              _group(
+                pad: pad,
+                title: '手动加入',
+                count: _day!.picked.length,
+                items: _day!.picked,
+                first: _day!.overdue.isEmpty && _day!.scheduled.isEmpty,
+                mode: _GroupMode.picked,
+              ),
             if (_day!.hasMoreOverdue)
               SliverPadding(
                 padding: EdgeInsets.only(left: pad, right: pad, top: Space.x4),
@@ -330,6 +356,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     required int count,
     required List<MyDayItem> items,
     required bool first,
+    _GroupMode mode = _GroupMode.scheduled,
   }) {
     final c = AppTheme.of(context).colors;
     return SliverPadding(
@@ -364,7 +391,10 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
               onToggle: () => _toggle(item),
               onStart: () => _start(item),
               showDismiss: true,
-              onDismiss: () => _dismiss(item),
+              dismissTooltip: mode == _GroupMode.picked ? '移出今天' : '今天不做',
+              onDismiss: () => mode == _GroupMode.picked
+                  ? _unpick(item)
+                  : _dismiss(item),
             ),
           ),
         ]),
@@ -378,12 +408,19 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     return Space.x4;
   }
 
-  void _showQuickAdd(BuildContext context) {
-    QuickAddSheet.show(context, widget.state, widget.toast);
+  Future<void> _showQuickAdd(BuildContext context) async {
+    await QuickAddSheet.show(
+      context,
+      widget.state,
+      widget.toast,
+      pickToday: true,
+    );
+    if (mounted) await _load();
   }
 
-  void _openDetail(BuildContext context, String taskId) {
-    TaskDetailPage.show(context, widget.state, widget.toast, taskId);
+  Future<void> _openDetail(BuildContext context, String taskId) async {
+    await TaskDetailPage.show(context, widget.state, widget.toast, taskId);
+    if (mounted) await _load();
   }
 }
 

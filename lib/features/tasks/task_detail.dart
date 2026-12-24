@@ -11,6 +11,7 @@ import 'attachment_section.dart';
 import 'dependency_section.dart';
 import 'recurrence_section.dart';
 import 'reminder_section.dart';
+import 'subtask_section.dart';
 import 'worklog_section.dart';
 import '../connect/connect_page.dart';
 import 'task_row.dart' show priorityLabel;
@@ -121,7 +122,16 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
       _loadError = null;
     });
     try {
-      final task = await widget.state.api.task(widget.taskId);
+      // 走缓存回退：断网时已同步过的任务详情仍可阅读（只读——写操作
+      // 仍需要联网）。与「我的一天」「项目」等列表页同一套语义。
+      final task = await widget.state.cached<Task>(
+        key: 'task:${widget.taskId}',
+        fetch: () async {
+          final raw = await widget.state.api.taskRaw(widget.taskId);
+          return (value: Task.fromJson(raw), snapshot: raw);
+        },
+        decode: (json) => Task.fromJson((json as Map).cast<String, dynamic>()),
+      );
       if (!mounted) return;
       setState(() {
         _server = task;
@@ -134,6 +144,20 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
         _loadError = e.toString();
         _loading = false;
       });
+    }
+  }
+
+  /// 子任务变化后静默刷新服务端快照（不动草稿）。
+  ///
+  /// 子任务计数在任务行上显示成「2/3」，只改子任务不刷新父任务的话
+  /// 退回列表会看到旧计数。
+  Future<void> _refreshServerAfterSubtask() async {
+    try {
+      final fresh = await widget.state.api.task(widget.taskId);
+      if (!mounted) return;
+      setState(() => _server = fresh);
+    } on ApiException {
+      /* 拉不到维持现状 */
     }
   }
 
@@ -561,6 +585,16 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
               isDense: true,
             ),
           ),
+          if (_server != null && !_server!.isSubtask) ...[
+            const SizedBox(height: Space.x5),
+            SubtaskSection(
+              state: widget.state,
+              toast: widget.toast,
+              taskId: widget.taskId,
+              projectId: _server!.projectId,
+              onChanged: _refreshServerAfterSubtask,
+            ),
+          ],
           if (_server != null) ...[
             const SizedBox(height: Space.x5),
             DependencySection(

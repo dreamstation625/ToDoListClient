@@ -318,7 +318,9 @@ class AppState extends ChangeNotifier {
           for (final item in lists) {
             for (final rule in item.rules) {
               final at = rule.nextFireAt;
-              if (!rule.enabled || !rule.willFire || at == null ||
+              // 临时延后的规则服务端不会排作业，本机也不能照 nextFireAt 响：
+              // 否则「延后到明天」之后手机本机通知仍按原时刻弹出。
+              if (!rule.enabled || rule.isSnoozed || !rule.willFire || at == null ||
                   !at.isAfter(now) || at.isAfter(horizon)) {
                 continue;
               }
@@ -1012,6 +1014,20 @@ class AppState extends ChangeNotifier {
     final prefs = await api.patchPreferences(overdueLimit: limit);
     _account = Account(username: _account!.username, preferences: prefs);
     bumpRevision();
+  }
+
+  /// 修改密码。成功后服务端保留当前会话、撤销其他设备会话，
+  /// 本机无需重新登录；由调用方给出提示。
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final api = _api;
+    if (api == null) return;
+    await api.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
   }
 
   /// 会话失效的兜底处理：任何页面遇到 401 都调它。

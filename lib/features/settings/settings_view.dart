@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
 import '../../app/toast.dart';
+import '../../data/api_client.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart';
@@ -75,6 +76,16 @@ class _SettingsViewState extends State<SettingsView> {
       ),
     );
     if (ok == true) await widget.state.logout();
+  }
+
+  Future<void> _changePassword() async {
+    final changed = await showDialog<bool>(
+      context: context,
+      builder: (_) => _PasswordDialog(state: widget.state),
+    );
+    if (changed == true && mounted) {
+      widget.toast.show('密码已修改，其他设备需要重新登录');
+    }
   }
 
   Future<void> _confirmForget() async {
@@ -287,6 +298,12 @@ class _SettingsViewState extends State<SettingsView> {
             ),
           ),
         ),
+        _SettingRow(
+          label: '修改密码',
+          hint: '需要当前密码，改后其他设备会被登出',
+          colors: c,
+          onTap: _changePassword,
+        ),
 
         if (notifications.available) ...[
           const SizedBox(height: Space.x4),
@@ -362,6 +379,146 @@ class _SettingsViewState extends State<SettingsView> {
             GhostButton(label: '退出登录', onTap: _confirmLogout),
             GhostButton(label: '切换实例', danger: true, onTap: _confirmForget),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// 修改密码对话框。
+///
+/// 三个输入框都必填：当前密码、新密码、再输一遍。新密码至少 10 位，
+/// 与建号时的规则一致。当前密码错误（`account.password_mismatch`）是
+/// 400 不是 401——留在对话框里让用户改正，不跳登录页。
+class _PasswordDialog extends StatefulWidget {
+  const _PasswordDialog({required this.state});
+
+  final AppState state;
+
+  @override
+  State<_PasswordDialog> createState() => _PasswordDialogState();
+}
+
+class _PasswordDialogState extends State<_PasswordDialog> {
+  final _current = TextEditingController();
+  final _next = TextEditingController();
+  final _again = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    _again.dispose();
+    super.dispose();
+  }
+
+  String? get _inlineHint {
+    if (_next.text.isEmpty) return null;
+    if (_next.text.length < 10) return '新密码至少 10 位';
+    if (_again.text.isNotEmpty && _next.text != _again.text) return '两次输入不一致';
+    return null;
+  }
+
+  bool get _canSubmit =>
+      !_busy &&
+      _current.text.isNotEmpty &&
+      _next.text.length >= 10 &&
+      _next.text == _again.text;
+
+  Future<void> _submit() async {
+    if (!_canSubmit) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.state.changePassword(
+        currentPassword: _current.text,
+        newPassword: _next.text,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = switch (e.code) {
+          'account.password_mismatch' => '当前密码不正确',
+          'account.password_too_short' => '新密码至少 10 位',
+          'account.password_reused' => '新密码不能与当前密码相同',
+          _ => e.message,
+        };
+      });
+      if (e.isUnauthorized) await widget.state.handleUnauthorized();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context).colors;
+    return AlertDialog(
+      backgroundColor: c.surface,
+      title: Text('修改密码', style: Type.title(c)),
+      content: SizedBox(
+        width: 360,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            LineField(
+              controller: _current,
+              label: '当前密码',
+              obscure: true,
+              enabled: !_busy,
+              onChanged: (_) => setState(() {}),
+              textInputAction: TextInputAction.next,
+            ),
+            const SizedBox(height: Space.x4),
+            LineField(
+              controller: _next,
+              label: '新密码',
+              obscure: true,
+              enabled: !_busy,
+              onChanged: (_) => setState(() {}),
+              textInputAction: TextInputAction.next,
+            ),
+            const SizedBox(height: Space.x4),
+            LineField(
+              controller: _again,
+              label: '再输一遍',
+              obscure: true,
+              enabled: !_busy,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _submit(),
+              textInputAction: TextInputAction.done,
+            ),
+            if (_inlineHint != null) ...[
+              const SizedBox(height: Space.x3),
+              Text(_inlineHint!, style: Type.tiny(c).copyWith(color: c.warn)),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: Space.x3),
+              Text(_error!, style: Type.tiny(c).copyWith(color: c.danger)),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+          child: Text('取消', style: Type.small(c)),
+        ),
+        TextButton(
+          onPressed: _canSubmit ? _submit : null,
+          child: Text(_busy ? '修改中' : '修改', style: Type.small(c)),
         ),
       ],
     );

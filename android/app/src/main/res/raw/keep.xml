@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  保留通知小图标。
+
+  flutter_local_notifications 只在 Dart 里用字符串名引用图标
+  （AndroidInitializationSettings('ic_stat_todo')），release 构建的
+  R8 资源压缩看不到这个引用，会把 drawable/ic_stat_todo 判为
+  unreachable 删掉。表现是通知初始化在运行时才失败（找不到资源），
+  或者通知栏图标变成空白——构建期完全不报错。
+
+  tools:keep 是 AGP 提供的保留清单，配合 tools:shrinkMode="safe"。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_todo" />

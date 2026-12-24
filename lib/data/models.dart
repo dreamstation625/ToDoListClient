@@ -329,11 +329,27 @@ class MyDay {
   /// 昨天手动加入且仍未完成的，用于首次打开首页时提示一次。
   final List<MyDayItem> carriedOver;
 
+  /// 逾期优先：「今天计划」且同时逾期的归到逾期组，逾期更需要被看见。
   List<MyDayItem> get overdue =>
       items.where((i) => i.sources.contains(MyDaySource.overdue)).toList();
 
-  List<MyDayItem> get scheduled =>
-      items.where((i) => !i.sources.contains(MyDaySource.overdue)).toList();
+  /// 今天计划（不含逾期、不含手动加入）。
+  List<MyDayItem> get scheduled => items
+      .where((i) =>
+          i.sources.contains(MyDaySource.scheduled) &&
+          !i.sources.contains(MyDaySource.overdue))
+      .toList();
+
+  /// 手动加入且不命中任何自动规则的条目。
+  ///
+  /// 与 Web 版的分组口径一致：已知同时命中 scheduled/overdue 的不重复
+  /// 展示在「手动加入」组里，而是留在它本来的组中。
+  List<MyDayItem> get picked => items
+      .where((i) =>
+          i.picked &&
+          !i.sources.contains(MyDaySource.scheduled) &&
+          !i.sources.contains(MyDaySource.overdue))
+      .toList();
 
   static MyDay fromJson(Map<String, dynamic> m) => MyDay(
         date: m['date'] as String? ?? '',
@@ -1182,6 +1198,7 @@ class Reminder {
     required this.version,
     required this.nextFireAt,
     required this.skipReason,
+    this.snoozedUntil,
   });
 
   final String id;
@@ -1206,7 +1223,13 @@ class Reminder {
   /// 算不出触发时刻的原因；非空表示这条提醒不会响。
   final String? skipReason;
 
+  /// 「临时忽略到某个时刻」。非空且在未来时这条规则不会排作业。
+  final DateTime? snoozedUntil;
+
   bool get willFire => nextFireAt != null && skipReason == null;
+
+  bool get isSnoozed =>
+      snoozedUntil != null && snoozedUntil!.isAfter(DateTime.now());
 
   static Reminder fromJson(Map<String, dynamic> m) {
     final rule = (m['rule'] as Map?)?.cast<String, dynamic>() ?? m;
@@ -1221,8 +1244,75 @@ class Reminder {
       version: (rule['version'] as num?)?.toInt() ?? 0,
       nextFireAt: _dt(fire['nextFireAt']),
       skipReason: fire['skipReason'] as String?,
+      snoozedUntil: _dt(rule['snoozedUntil']),
     );
   }
+}
+
+/// 一次提醒发送作业的状态。
+///
+/// 单独枚举而不是裸字符串：`canceled` 是「已失效」不是「失败」，
+/// 混在一起会让用户看到一堆莫名的失败记录。
+enum ReminderJobState {
+  pending('pending', '等待发送'),
+  sending('sending', '发送中'),
+  sent('sent', '已发送'),
+  failed('failed', '发送失败'),
+  canceled('canceled', '已失效');
+
+  const ReminderJobState(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static ReminderJobState parse(String? v) {
+    for (final s in values) {
+      if (s.wire == v) return s;
+    }
+    return ReminderJobState.pending;
+  }
+}
+
+/// 提醒的发送历史（`/tasks/{id}/reminder-jobs`）。
+///
+/// 回答「这条提醒为什么没发出去」的唯一材料：`lastError` 是给人看的
+/// 原因，`attempts` 是重试了几次。`reminderId` 为空表示这是逾期催办
+/// 作业（没有对应的提醒规则）。
+class ReminderJob {
+  const ReminderJob({
+    required this.id,
+    required this.reminderId,
+    required this.fireAt,
+    required this.channel,
+    required this.state,
+    required this.attempts,
+    required this.lastError,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String reminderId;
+  final DateTime? fireAt;
+  final String channel;
+  final ReminderJobState state;
+  final int attempts;
+  final String? lastError;
+  final DateTime? updatedAt;
+
+  /// 没有对应规则的催办作业。
+  bool get isNudge => reminderId.isEmpty;
+
+  static ReminderJob fromJson(Map<String, dynamic> m) => ReminderJob(
+        id: '${m['id'] ?? ''}',
+        reminderId: '${m['reminderId'] ?? ''}',
+        fireAt: _dt(m['fireAt']),
+        channel: '${m['channel'] ?? ''}',
+        state: ReminderJobState.parse(m['state'] as String?),
+        attempts: (m['attempts'] as num?)?.toInt() ?? 0,
+        lastError: (m['lastError'] as String?)?.isEmpty == true
+            ? null
+            : m['lastError'] as String?,
+        updatedAt: _dt(m['updatedAt']),
+      );
 }
 
 /// 回收站里的一条任务。

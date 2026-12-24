@@ -22,6 +22,8 @@ class TaskRow extends StatefulWidget {
     required this.onOpen,
     this.onStart,
     this.onDismiss,
+    this.dismissTooltip = '今天不做',
+    this.onPickToday,
     this.projectLabel,
     this.showProject = false,
     this.showDismiss = false,
@@ -36,6 +38,13 @@ class TaskRow extends StatefulWidget {
 
   /// 「今天不做」：只压制当天的自动出现，不删任务。
   final VoidCallback? onDismiss;
+
+  /// [onDismiss] 的提示文案。手动加入组里它表示「移出今天」。
+  final String dismissTooltip;
+
+  /// 手动加入「我的一天」。非空且 [showDismiss] 为 false 时显示为
+  /// 行尾的一个入口。
+  final VoidCallback? onPickToday;
 
   final String? projectLabel;
   final bool showProject;
@@ -130,8 +139,15 @@ class _TaskRowState extends State<TaskRow> {
                           // 否则每一行都挂着叉号和箭头，界面会很吵。
                           visible: _hover || _isTouch(context),
                           icon: Icons.close_rounded,
-                          tooltip: '今天不做',
+                          tooltip: widget.dismissTooltip,
                           onTap: widget.onDismiss!,
+                        )
+                      else if (widget.onPickToday != null && !task.status.isClosed)
+                        _GhostIcon(
+                          visible: _hover || _isTouch(context),
+                          icon: Icons.wb_sunny_outlined,
+                          tooltip: '加入今天',
+                          onTap: widget.onPickToday!,
                         ),
                       if (task.status == TaskStatus.notStarted && widget.onStart != null)
                         _GhostIcon(
@@ -204,7 +220,11 @@ class _TaskRowState extends State<TaskRow> {
   /// 尾部操作的占位宽度。按实际会出现的按钮数算，不留多余空白。
   double _actionsWidth(BuildContext context) {
     var count = 0;
-    if (widget.showDismiss && widget.onDismiss != null) count++;
+    if (widget.showDismiss && widget.onDismiss != null) {
+      count++;
+    } else if (widget.onPickToday != null && !widget.task.status.isClosed) {
+      count++;
+    }
     if (widget.task.status == TaskStatus.notStarted && widget.onStart != null) count++;
     if (count == 0) return 0;
     return count * 26.0;

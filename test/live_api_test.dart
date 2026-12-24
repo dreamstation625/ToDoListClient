@@ -509,6 +509,175 @@ void main() {
     }
   }, skip: !live);
 
+  test('修改密码：旧密码错为 400，成功后新密码可登录、旧密码失效', () async {
+    if (!live) return;
+    const newPass = 'verify-new-password-456';
+    // 当前密码不对时是 400 account.password_mismatch，不是 401。
+    try {
+      await api!.changePassword(
+        currentPassword: 'definitely-wrong-password',
+        newPassword: newPass,
+      );
+      fail('旧密码错误应当被拒');
+    } on ApiException catch (e) {
+      expect(e.status, 400);
+      expect(e.isUnauthorized, isFalse, reason: '不能返回 401，那会被当成会话失效');
+      expect(e.code, 'account.password_mismatch');
+    }
+
+    await api!.changePassword(currentPassword: pass, newPassword: newPass);
+    // 旧密码失效。
+    final oldClient = ApiClient(baseUrl: base);
+    await expectLater(
+      Api(oldClient).login(user, pass),
+      throwsA(isA<ApiException>()),
+    );
+    // 新密码可登录；顺手改回原密码，保证用例可重复跑。
+    final fresh = ApiClient(baseUrl: base);
+    await Api(fresh).login(user, newPass);
+    await Api(fresh).changePassword(currentPassword: newPass, newPassword: pass);
+
+    // 改密码会撤销「其他会话」——包括 setUpAll 里那条共享会话。
+    // 不重新登录的话，后面所有用例都会 401。
+    await api!.login(user, pass);
+  }, skip: !live);
+
+  test('项目：新建→重命名→空项目删除；有任务时删除被拒', () async {
+    if (!live) return;
+    final p = await api!.createProject('联调项目，可删');
+    expect(p.id, isNotEmpty);
+    expect(p.version, greaterThanOrEqualTo(1));
+
+    try {
+      await api!.renameProject(p.id, name: '联调项目（改名）', version: p.version);
+      final listed = _flatten(await api!.projects());
+      final renamed = listed.firstWhere((x) => x.id == p.id);
+      expect(renamed.name, '联调项目（改名）');
+      expect(renamed.version, greaterThan(p.version));
+
+      // 项目里有任务时删除应被拒，message 带剩余数量。
+      final task = await api!.createTask(title: '联调项目内任务，可忽略', projectId: p.id);
+      try {
+        await expectLater(
+          api!.deleteProject(p.id, version: renamed.version),
+          throwsA(
+            isA<ApiException>()
+                .having((e) => e.code, 'code', 'project.not_empty')
+                .having((e) => e.isConflict, 'isConflict', isTrue),
+          ),
+        );
+      } finally {
+        await _discard(api!, task.id);
+      }
+
+      // 空项目可以删。
+      final latest = _flatten(await api!.projects()).firstWhere((x) => x.id == p.id);
+      await api!.deleteProject(p.id, version: latest.version);
+      final after = _flatten(await api!.projects());
+      expect(after.map((x) => x.id), isNot(contains(p.id)));
+    } catch (e) {
+      // 用例失败也尽量不留项目。
+      try {
+        final latest = _flatten(await api!.projects()).firstWhere((x) => x.id == p.id);
+        await api!.deleteProject(p.id, version: latest.version);
+      } catch (_) {}
+      rethrow;
+    }
+  }, skip: !live);
+
+  test('我的一天：手动加入→出现在 items→移出后消失', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调我的一天载体，可忽略');
+    try {
+      final picked = await api!.pickToday(task.id);
+      final inItems = picked.items.any((i) => i.task.id == task.id);
+      expect(inItems, isTrue, reason: 'pick 之后的首页应包含这条任务');
+      final entry = picked.items.firstWhere((i) => i.task.id == task.id);
+      expect(entry.picked, isTrue);
+      expect(entry.sources, contains(MyDaySource.picked));
+
+      final removed = await api!.myDayRemove(task.id);
+      expect(
+        removed.items.any((i) => i.task.id == task.id),
+        isFalse,
+        reason: '移出之后首页不应再有这条任务',
+      );
+    } finally {
+      await _discard(api!, task.id);
+    }
+  }, skip: !live);
+
+  test('提醒延后与发送历史：snooze 后可取消，jobs 列表结构可解析', () async {
+    if (!live) return;
+    final task = await api!.createTask(title: '联调延后载体，可忽略');
+    try {
+      final r = await api!.createReminder(
+        task.id,
+        triggerKind: TriggerKind.atTime,
+        channels: const ['inapp'],
+        atLocal: '2027-01-01T09:00:00+08:00',
+      );
+      expect(r.snoozedUntil, isNull);
+
+      final until = DateTime.now().toUtc().add(const Duration(hours: 2));
+      await api!.snoozeReminder(r.id, until: until);
+      final list = await api!.reminders(task.id);
+      final snoozed = list.firstWhere((x) => x.id == r.id);
+      expect(snoozed.snoozedUntil, isNotNull);
+      expect(snoozed.isSnoozed, isTrue);
+
+      // 取消延后。
+      await api!.snoozeReminder(r.id);
+      final after = await api!.reminders(task.id);
+      final cleared = after.firstWhere((x) => x.id == r.id);
+      expect(cleared.isSnoozed, isFalse);
+
+      // 发送历史列表可解析（新任务没有历史，结构仍需不崩）。
+      final jobs = await api!.reminderJobs(task.id);
+      expect(jobs, isA<List<ReminderJob>>());
+
+      await api!.deleteReminder(cleared.id, version: cleared.version);
+    } finally {
+      await _discard(api!, task.id);
+    }
+  }, skip: !live);
+
+  test('子任务：建在父任务下、带 parentId；二级子任务被拒', () async {
+    if (!live) return;
+    final parent = await api!.createTask(title: '联调父任务，可忽略');
+    Task? child;
+    try {
+      child = await api!.createTask(
+        title: '联调子任务，可忽略',
+        projectId: parent.projectId,
+        parentId: parent.id,
+      );
+      expect(child.parentId, parent.id);
+
+      final fetchedParent = await api!.task(parent.id);
+      expect(fetchedParent.childCount, 1);
+      expect(fetchedParent.doneChildCount, 0);
+
+      // 子任务下不能再建子任务。
+      await expectLater(
+        api!.createTask(
+          title: '联调孙任务，不该成功',
+          projectId: parent.projectId,
+          parentId: child.id,
+        ),
+        throwsA(isA<ApiException>()),
+      );
+
+      // 子任务完成后父任务的计数跟着变。
+      await api!.complete(child.id);
+      final after = await api!.task(parent.id);
+      expect(after.doneChildCount, 1);
+    } finally {
+      if (child != null) await _discard(api!, child.id);
+      await _discard(api!, parent.id);
+    }
+  }, skip: !live);
+
   test('预览状态是四值之一，非 ready 不带 previewUrl', () async {
     if (!live) return;
     final task = await api!.createTask(title: '联调预览状态，可忽略');

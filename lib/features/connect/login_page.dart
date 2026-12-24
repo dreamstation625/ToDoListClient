@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../design/app_theme.dart';
+import '../../design/brand.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart';
 
@@ -95,6 +96,8 @@ class _LoginPageState extends State<LoginPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
+        const BrandMark(size: 28),
+        const SizedBox(height: Space.x4),
         Text(_needsSetup ? '初始化' : '登录', style: Type.label(c)),
         const SizedBox(height: Space.x3),
         Text(

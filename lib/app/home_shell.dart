@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'app_state.dart';
 import 'toast.dart';
 import '../design/app_theme.dart';
+import '../design/brand.dart';
 import '../design/tokens.dart';
 import '../features/calendar/calendar_view.dart';
 import '../features/myday/my_day_view.dart';
@@ -302,6 +303,9 @@ class _HomeShellState extends State<HomeShell> {
       // 主框架不再跟踪「当前项目」：项目详情是独立路由，新建任务
       // 在那边由详情页自己带 projectId。这里的快捷新建落到默认项目。
       projectId: null,
+      // 在「我的一天」上点新建：用户就在今天这一页，新建出来的任务
+      // 自然该出现在今天。
+      pickToday: _tab == 0,
     );
   }
 }
@@ -357,15 +361,7 @@ class _NavRail extends StatelessWidget {
             ),
             child: Row(
               children: [
-                Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    color: c.ink,
-                    borderRadius: BorderRadius.circular(Radii.sm),
-                  ),
-                  child: Icon(Icons.check_rounded, size: 16, color: c.paper),
-                ),
+                const BrandMark(size: 24),
                 const SizedBox(width: Space.x2),
                 Text(
                   '待办',

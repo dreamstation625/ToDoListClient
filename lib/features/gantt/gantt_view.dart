@@ -240,10 +240,11 @@ class _GanttViewState extends State<GanttView> {
             from: _from,
             days: _days,
             bars: all,
-            onOpen: (bar) {
+            onOpen: (bar) async {
               // 虚拟发生没有 id，点它不能进详情——它不是记录。
               if (bar.virtual || bar.id.isEmpty) return;
-              TaskDetailPage.show(context, widget.state, widget.toast, bar.id);
+              await TaskDetailPage.show(context, widget.state, widget.toast, bar.id);
+              if (mounted) await _load();
             },
           ),
         if (w.unplanned.isNotEmpty) ...[
@@ -259,7 +260,10 @@ class _GanttViewState extends State<GanttView> {
           for (final b in w.unplanned)
             _UnplannedRow(
               bar: b,
-              onTap: () => TaskDetailPage.show(context, widget.state, widget.toast, b.id),
+              onTap: () async {
+                await TaskDetailPage.show(context, widget.state, widget.toast, b.id);
+                if (mounted) await _load();
+              },
             ),
         ],
       ],

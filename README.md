@@ -25,7 +25,7 @@ APK：
 
 ```bash
 flutter build apk --debug          # 调试包，可直接 adb install
-flutter build apk --release        # 发布包（当前用 debug 签名，见下文）
+flutter build apk --release        # 发布包（读 android/key.properties 用项目发布密钥签名）
 ```
 
 ## 连接实例
@@ -124,8 +124,9 @@ flutter test test/live_api_test.dart \
 
 ## 签名
 
-`android/app/build.gradle.kts` 的 release 目前沿用 debug 签名，只够本地装包验证。
-正式分发前需要生成 keystore 并把配置挪到不进版本控制的位置。
+`android/app/build.gradle.kts` 的 release 读 `android/key.properties`（不入库，
+仓库里只有 `key.properties.example`）用项目发布密钥签名；证书是 RSA 4096、v2 签名。
+文件缺失时会退回 debug 签名并打警告——产出的包不能用于发布，只够本地装包验证。
 
 ## 字体
 
@@ -154,14 +155,12 @@ NotoSerifCJK / Songti / SimSun。
 时长输入用「时 + 分」两栏而不是单栏分钟：后端上限 1440，超过几乎必然
 是把小时填进了分钟，而人记时间时想的是「一个半小时」，不是 90。
 
-计时**只支持前台**。跨进程恢复需要平台后台任务，会引入「应用被杀了
-计时还在跑吗」这类无法在本轮验证的语义，所以宁可诚实地只做前台。
+计时**起点落盘**：不是累计秒数，而是「开始时刻」。重进详情页、重启应用都能
+接着走；超过 24 小时或起点在未来的计时会被自动丢弃（详见 `restorableTimerElapsed`）。
 
-**附件**的上传入口目前是「存入剪贴板内容」，不是系统文件选择器。
-`file_picker` 会同时改动三端构建配置、iOS 还要补 `Info.plist`，
-在没有 iOS 环境时加插件风险大于收益。它完整走通了 multipart → 列表 →
-下载 → 删除，等插件到位只需替换取字节那一步。入口文案就写实际做的事，
-不假装能选任意文件。
+**附件**上传有两条入口：系统文件选择器（`file_picker`）与剪贴板文本，
+30 MB 上限前置拦截。预览走应用内压栈页（图片用 `Image.memory`，
+Office 转换后的 PDF 用 `pdfx` 逐页渲染）。
 
 `sendMultipart` 里**不能手设 `Content-Type`**：multipart 的 boundary
 必须由 `MultipartRequest` 自己生成，手写一个会丢 boundary 直接 400。

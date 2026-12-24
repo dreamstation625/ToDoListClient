@@ -220,7 +220,7 @@ class AppState extends ChangeNotifier {
   bool _reachable = false;
   bool get reachable => _reachable;
 
-  /// 客户端自身的版本号，例如 `v0.0.1` 或 `v0.0.1-dev.7`。
+  /// 客户端自身的版本号，例如 `v0.0.1` 或预发布 `v0.0.2-pre.7`。
   ///
   /// 来自安装包（Android versionName / Windows exe ProductVersion），
   /// 由构建时的 `--build-name` 决定；正式版与发布 tag 一致。

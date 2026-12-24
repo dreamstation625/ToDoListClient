@@ -3,15 +3,20 @@
 #
 # 两种触发：
 #   1. push 到 dev（或手动 dispatch 在 dev 上）：固定预发布标签 `dev-build`，
-#      每次构建覆盖同一条 Release。版本形如 `0.0.2-dev.<run_number>`。
+#      每次构建覆盖同一条 Release。版本形如 `0.0.2-pre.<run_number>`。
 #   2. push v* tag：按 tag 指向的提交与标签形态判定
 #      - 提交在 origin/main 里 且 标签是 vX.Y.Z（无后缀）→ 正式版（非 prerelease）
 #      - 提交只在 origin/dev 里，或标签带 -rc.1 这类后缀 → 预发布（prerelease）
 #      - 提交两边都不在 → 报错，不猜归属
 #
+# **所有预发布版本号都带 `-pre` 后缀**（正式版不带）：
+#   - dev 构建：`<基础版本>-pre.<run_number>`，如 0.0.2-pre.5
+#   - 标签本身已带后缀（如 v0.0.3-rc.1）：保持原样，不再追加 -pre
+#   - 无后缀标签但提交只在 dev（尚未进 main）：版本号补 `-pre`，如 v0.0.2 → 0.0.2-pre
+#
 # 输出（GITHUB_OUTPUT key=value）：
 #   kind          dev | tag
-#   version       给 Flutter --build-name 用（semver 形式）
+#   version       给 Flutter --build-name 用（semver 形式）；预发布带 -pre 后缀
 #   build_number  给 Flutter --build-number 用（整数，即 Android versionCode）
 #   msix_version  MSIX 四段版本 a.b.c.d（d 取 run_number，保证递增）
 #   release_tag   GitHub Release 用的标签：dev 固定 dev-build，否则是推送的 tag
@@ -68,8 +73,8 @@ if [ "$ref_type" = "tag" ]; then
       ;;
   esac
 
-  version="${tag#v}"
-  if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+  raw_version="${tag#v}"
+  if ! printf '%s' "$raw_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
     echo "::error::标签 '$tag' 不是 vX.Y.Z 或 vX.Y.Z-预发布后缀 的形式" >&2
     exit 1
   fi
@@ -86,10 +91,17 @@ if [ "$ref_type" = "tag" ]; then
 
   # 正式版必须同时满足：提交已进 main，且标签本身不带预发布后缀（如 -rc.1）。
   # dev 上的提交（尚未合入 main）一律是预发布。
-  if [ "$in_main" = true ] && printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  if [ "$in_main" = true ] && printf '%s' "$raw_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
     is_prerelease=false
+    version="$raw_version"
   else
     is_prerelease=true
+    # 预发布版本号一律带 -pre 后缀：标签自己已经带了预发布后缀（-rc.1 等）就
+    # 原样保留，不与 -pre 叠加；无后缀但提交只在 dev 的，补上 -pre。
+    case "$raw_version" in
+      *-*) version="$raw_version" ;;
+      *) version="${raw_version}-pre" ;;
+    esac
   fi
 
   release_tag="$tag"
@@ -111,7 +123,7 @@ else
     echo "::error::无法从 pubspec.yaml 读取基础版本（需要形如 version: 0.0.2+1）" >&2
     exit 1
   fi
-  version="${base_ver}-dev.${run_number}"
+  version="${base_ver}-pre.${run_number}"
 fi
 
 build_number="$run_number"

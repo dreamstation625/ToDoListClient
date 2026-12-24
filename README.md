@@ -45,7 +45,7 @@ Windows 与 Android 共用一个 Flutter 工程，通过 ToDoListCloud 的 REST 
 
 | 触发 | Release | 版本 |
 | --- | --- | --- |
-| push `dev` | 固定预发布 `dev-build`（每次覆盖同一条 prerelease） | `0.1.0-dev.<run_number>` |
+| push `dev` | 固定预发布 `dev-build`（每次覆盖同一条 prerelease） | `0.0.2-dev.<run_number>` |
 | push `vX.Y.Z`（提交在 `main`） | 正式 Release | 标签名 |
 | push `vX.Y.Z-rc.1`（或标签打在 `dev` 的提交上） | 预发布 prerelease | 标签名 |
 

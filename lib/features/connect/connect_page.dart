@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
+import '../../app/version_label.dart';
 import '../../design/app_theme.dart';
 import '../../design/brand.dart';
 import '../../design/tokens.dart';
@@ -132,6 +133,11 @@ class _ConnectPageState extends State<ConnectPage> {
         Text(
           'HTTP 下密码为明文传输，建议只在可信网络使用。',
           style: Type.tiny(c).copyWith(color: c.ink4, height: 1.6),
+        ),
+        const SizedBox(height: Space.x4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ClientVersionLabel(version: widget.state.clientVersion),
         ),
       ],
     );

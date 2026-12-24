@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'client_version.dart';
 import '../data/api.dart';
 import '../data/api_client.dart';
 import '../data/cache_db.dart';
@@ -218,6 +219,19 @@ class AppState extends ChangeNotifier {
   /// 实例是否可用（能连上且 API 版本认得）。
   bool _reachable = false;
   bool get reachable => _reachable;
+
+  /// 客户端自身的版本号，例如 `v0.0.1` 或 `v0.0.1-dev.7`。
+  ///
+  /// 来自安装包（Android versionName / Windows exe ProductVersion），
+  /// 由构建时的 `--build-name` 决定；正式版与发布 tag 一致。
+  /// 读不到时为 null，界面整块省略而不是显示占位符。
+  String? _clientVersion;
+  String? get clientVersion => _clientVersion;
+
+  @visibleForTesting
+  void debugSetClientVersion(String? version) {
+    _clientVersion = version;
+  }
 
   String? _lastError;
   String? get lastError => _lastError;
@@ -606,6 +620,9 @@ class AppState extends ChangeNotifier {
   Future<void> boot() async {
     _themeMode = _parseTheme(await _store.readThemeMode());
     await loadCalendarPreference();
+    // 版本号与实例无关：连接页/登录页就要显示它，所以不等会话恢复。
+    // 读取失败保持 null，界面整块隐藏。
+    _clientVersion ??= await loadClientVersion();
 
     final saved = await _store.readLastBaseUrl();
     if (saved != null) {

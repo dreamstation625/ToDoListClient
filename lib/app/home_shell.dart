@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'app_state.dart';
 import 'toast.dart';
+import 'version_label.dart';
 import '../design/app_theme.dart';
 import '../design/brand.dart';
 import '../design/tokens.dart';
@@ -416,30 +417,41 @@ class _NavRail extends StatelessWidget {
               Space.x4,
               Space.x4,
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 22,
-                  height: 22,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: c.line,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Text(
-                    (state.username ?? '?').substring(0, 1).toUpperCase(),
-                    style: Type.tiny(
-                      c,
-                    ).copyWith(color: c.ink2, fontWeight: FontWeight.w600),
-                  ),
+                Row(
+                  children: [
+                    Container(
+                      width: 22,
+                      height: 22,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: c.line,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        (state.username ?? '?').substring(0, 1).toUpperCase(),
+                        style: Type.tiny(
+                          c,
+                        ).copyWith(color: c.ink2, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const SizedBox(width: Space.x2),
+                    Expanded(
+                      child: Text(
+                        state.username ?? '',
+                        style: Type.tiny(c),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: Space.x2),
-                Expanded(
-                  child: Text(
-                    state.username ?? '',
-                    style: Type.tiny(c),
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                // 版本号放账户下方而不是卡片里：它不属于「我是谁」，
+                // 而是「这台机器上跑的是哪一版」，报问题时用户能直接截图。
+                Padding(
+                  padding: const EdgeInsets.only(left: 30, top: 2),
+                  child: ClientVersionLabel(version: state.clientVersion),
                 ),
               ],
             ),

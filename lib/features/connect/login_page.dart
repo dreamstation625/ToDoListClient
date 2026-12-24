@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
+import '../../app/version_label.dart';
 import '../../design/app_theme.dart';
 import '../../design/brand.dart';
 import '../../design/tokens.dart';
@@ -206,6 +207,11 @@ class _LoginPageState extends State<LoginPage> {
             label: '换一个地址',
             onTap: widget.state.forgetInstance,
           ),
+        ),
+        const SizedBox(height: Space.x4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: ClientVersionLabel(version: widget.state.clientVersion),
         ),
       ],
     );

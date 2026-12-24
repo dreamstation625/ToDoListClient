@@ -257,6 +257,11 @@ class _SettingsViewState extends State<SettingsView> {
           child: Column(
             children: [
               _InfoRow(label: '服务地址', value: widget.state.baseUrl?.value ?? '', colors: c),
+              _InfoRow(
+                label: '客户端版本',
+                value: widget.state.clientVersion ?? '—',
+                colors: c,
+              ),
               _InfoRow(label: '实例版本', value: meta?.version ?? '—', colors: c),
               _InfoRow(label: 'API 版本', value: meta?.apiVersion ?? '—', colors: c),
               _InfoRow(label: '账号', value: account?.username ?? '', colors: c),

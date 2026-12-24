@@ -3,7 +3,7 @@
 #
 # 两种触发：
 #   1. push 到 dev（或手动 dispatch 在 dev 上）：固定预发布标签 `dev-build`，
-#      每次构建覆盖同一条 Release。版本形如 `0.1.0-dev.<run_number>`。
+#      每次构建覆盖同一条 Release。版本形如 `0.0.2-dev.<run_number>`。
 #   2. push v* tag：按 tag 指向的提交与标签形态判定
 #      - 提交在 origin/main 里 且 标签是 vX.Y.Z（无后缀）→ 正式版（非 prerelease）
 #      - 提交只在 origin/dev 里，或标签带 -rc.1 这类后缀 → 预发布（prerelease）
@@ -108,7 +108,7 @@ else
 
   base_ver=$(sed -n -E 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -1)
   if [ -z "$base_ver" ]; then
-    echo "::error::无法从 pubspec.yaml 读取基础版本（需要形如 version: 0.1.0+1）" >&2
+    echo "::error::无法从 pubspec.yaml 读取基础版本（需要形如 version: 0.0.2+1）" >&2
     exit 1
   fi
   version="${base_ver}-dev.${run_number}"

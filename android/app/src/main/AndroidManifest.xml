@@ -12,6 +12,19 @@
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
 
+    <!-- Android 11+ 包可见性：url_launcher 打开 Release 页面需要能查询浏览器。
+         不声明时 canLaunch/launch 会因查询不到 activity 而失败（设置页「打开 Release 页面」）。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+    </queries>
+
     <application
         android:label="待办"
         android:name="${applicationName}"

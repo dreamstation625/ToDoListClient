@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
 import '../../app/toast.dart';
 import '../../data/api_client.dart';
+import '../../data/update_check.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart';
@@ -25,18 +27,54 @@ class SettingsView extends StatefulWidget {
 
 class _SettingsViewState extends State<SettingsView> {
   late final TextEditingController _tz;
+  late final TextEditingController _mirror;
   bool _savingTz = false;
+  bool _savingMirror = false;
 
   @override
   void initState() {
     super.initState();
     _tz = TextEditingController(text: widget.state.timeZone);
+    _mirror = TextEditingController(text: widget.state.updateMirror);
+    // 检查更新是异步状态（updateInfo / updateChecking），需要跟随 state 重建。
+    widget.state.addListener(_onState);
+  }
+
+  void _onState() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.state.removeListener(_onState);
     _tz.dispose();
+    _mirror.dispose();
     super.dispose();
+  }
+
+  /// 保存 GitHub 加速源。空串表示直连官方地址。
+  Future<void> _saveMirror() async {
+    final ok = await widget.state.setUpdateMirror(_mirror.text);
+    if (!mounted) return;
+    if (!ok) {
+      widget.toast.error('加速源地址不合法，需形如 https://example.com/');
+      return;
+    }
+    _mirror.text = widget.state.updateMirror;
+    widget.toast.show(widget.state.updateMirror.isEmpty ? '已改为直连 GitHub' : '加速源已保存');
+    setState(() {});
+  }
+
+  /// 打开面板里的链接（Release 页面）。打不开时提示而不是静默。
+  Future<void> _openLink(String? url) async {
+    final uri = url == null ? null : Uri.tryParse(url);
+    if (uri == null) return;
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) widget.toast.error('打不开链接：$url');
+    } catch (_) {
+      if (mounted) widget.toast.error('打不开链接：$url');
+    }
   }
 
   Future<void> _saveTz() async {
@@ -284,6 +322,24 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ),
 
+        const SizedBox(height: Space.x6),
+        // --- 检查更新 ---
+        // 放在实例信息下面：它是「关于这个客户端」的补充，不是高频操作。
+        // 检查是手动触发的（点「检查更新」），不在打开设置页时自动打网络——
+        // 自建实例的常见场景是内网，没必要每次进设置都等一次可能超时的请求。
+        _UpdateBlock(
+          state: widget.state,
+          colors: c,
+          mirrorController: _mirror,
+          savingMirror: _savingMirror,
+          onSaveMirror: () async {
+            setState(() => _savingMirror = true);
+            await _saveMirror();
+            if (mounted) setState(() => _savingMirror = false);
+          },
+          onOpenLink: _openLink,
+          onCheck: () => widget.state.checkForUpdate(force: true),
+        ),
         const SizedBox(height: Space.x6),
         // 回收站放设置里而不是主导航：低频补救操作，日常不需要看到，
         // 但必须可达——误删后找不到恢复入口，用户只能去服务端改库。
@@ -760,5 +816,204 @@ class _SettingRowState extends State<_SettingRow> {
         ),
       ),
     );
+  }
+}
+
+/// 检查更新区块。
+///
+/// 三条设计取舍（与 ToDoListCloud 的更新面板口径一致）：
+///   1. **四态如实说**：有新版本 / 已是最新 / 预发布构建 / 查不到，各说各的，
+///      不把「连不上」说成「已是最新」。
+///   2. **不在打开设置页时自动查**：点「检查更新」才发起请求。自建场景
+///      常在内网，Github 不通时不该让人每次进设置都等一次超时。
+///   3. **加速源可配置**：国内直连 api.github.com 经常失败，填一个镜像前缀
+///      （如 `https://gh-proxy.com/`）即可走镜像。
+class _UpdateBlock extends StatelessWidget {
+  const _UpdateBlock({
+    required this.state,
+    required this.colors,
+    required this.mirrorController,
+    required this.savingMirror,
+    required this.onSaveMirror,
+    required this.onOpenLink,
+    required this.onCheck,
+  });
+
+  final AppState state;
+  final AppColors colors;
+  final TextEditingController mirrorController;
+  final bool savingMirror;
+  final Future<void> Function() onSaveMirror;
+  final Future<void> Function(String? url) onOpenLink;
+  final Future<UpdateInfo> Function() onCheck;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    final info = state.updateInfo;
+    final checking = state.updateChecking;
+    final current = state.clientVersion ?? '—';
+    final mirror = state.updateMirror;
+
+    return Container(
+      margin: const EdgeInsets.only(top: Space.x4),
+      padding: const EdgeInsets.only(top: Space.x4),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: c.lineSoft)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('检查更新', style: Type.label(c)),
+              const SizedBox(width: Space.x3),
+              Text('当前 $current', style: Type.tiny(c).copyWith(color: c.ink4)),
+            ],
+          ),
+          const SizedBox(height: Space.x3),
+          if (info == null)
+            Text(
+              '点击检查是否有新的正式版本。',
+              style: Type.small(c).copyWith(color: c.ink3),
+            )
+          else
+            _updateResult(info, c),
+          const SizedBox(height: Space.x3),
+          Wrap(
+            spacing: Space.x2,
+            runSpacing: Space.x2,
+            children: [
+              Align(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: GhostButton(
+                  label: checking ? '检查中…' : '检查更新',
+                  icon: Icons.refresh_rounded,
+                  enabled: !checking,
+                  onTap: () async {
+                    await onCheck();
+                  },
+                ),
+              ),
+              if (info?.status == UpdateStatus.update && info?.releaseUrl != null)
+                Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: GhostButton(
+                    label: '打开 Release 页面',
+                    icon: Icons.open_in_new_rounded,
+                    onTap: () => onOpenLink(info!.releaseUrl),
+                  ),
+                ),
+              if (info != null && info.releasesUrl != null && info.status != UpdateStatus.update)
+                Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: GhostButton(
+                    label: '查看发行历史',
+                    icon: Icons.history_rounded,
+                    onTap: () => onOpenLink(info.releasesUrl),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: Space.x4),
+          // 加速源
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 96,
+                child: Text('加速源', style: Type.tiny(c)),
+              ),
+              Expanded(
+                child: TextField(
+                  controller: mirrorController,
+                  style: Type.small(c).copyWith(fontFeatures: const []),
+                  enabled: !savingMirror,
+                  onSubmitted: (_) => onSaveMirror(),
+                  decoration: InputDecoration(
+                    hintText: '留空直连 github.com，可填 https://gh-proxy.com/',
+                    hintStyle: Type.small(c).copyWith(color: c.ink4),
+                    border: UnderlineInputBorder(borderSide: BorderSide(color: c.line)),
+                    enabledBorder: UnderlineInputBorder(
+                      borderSide: BorderSide(color: c.line),
+                    ),
+                    focusedBorder: UnderlineInputBorder(
+                      borderSide: BorderSide(color: c.ink),
+                    ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: Space.x1),
+                  ),
+                ),
+              ),
+              const SizedBox(width: Space.x3),
+              GhostButton(
+                label: savingMirror ? '保存中' : '保存',
+                enabled: !savingMirror,
+                onTap: onSaveMirror,
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.x2),
+          Text(
+            mirror.isEmpty
+                ? '当前直连 GitHub。国内访问慢可填镜像前缀（如 https://gh-proxy.com/）。'
+                : '请求地址：$mirror + api.github.com',
+            style: Type.tiny(c).copyWith(color: c.ink4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _updateResult(UpdateInfo info, AppColors c) {
+    final headline = info.headline;
+    final color = switch (info.status) {
+      UpdateStatus.update => c.accent,
+      UpdateStatus.latest => c.ok,
+      UpdateStatus.unsupported => c.warn,
+      UpdateStatus.unavailable => c.ink3,
+    };
+    final cur = info.current.isEmpty ? '—' : info.current;
+    final detail = switch (info.status) {
+      UpdateStatus.update =>
+        '上游 ${info.latest}，当前 $cur。${info.checkedAt != null ? '检查于 ${_fmt(info.checkedAt!)}。' : ''}',
+      UpdateStatus.latest =>
+        '上游 ${info.latest ?? '—'}，当前 $cur，无需更新。${info.checkedAt != null ? '检查于 ${_fmt(info.checkedAt!)}。' : ''}',
+      UpdateStatus.unsupported =>
+        '预发布构建没有可比的正式版基准${info.latest != null ? '（上游最新正式版 ${info.latest}）' : ''}。',
+      UpdateStatus.unavailable => '没连上 GitHub 或查不到正式版本，可在下方填加速源后重试。',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(headline, style: Type.title(c).copyWith(color: color, fontSize: 15)),
+        const SizedBox(height: Space.x1),
+        Text(detail, style: Type.small(c).copyWith(color: c.ink2)),
+        if (info.notes != null && info.notes!.isNotEmpty) ...[
+          const SizedBox(height: Space.x2),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: Space.x3, vertical: Space.x2),
+            decoration: BoxDecoration(
+              color: c.paperSunk,
+              borderRadius: BorderRadius.circular(Radii.sm),
+            ),
+            child: Text(
+              info.notes!,
+              style: Type.tiny(c).copyWith(color: c.ink2, height: 1.6),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  static String _fmt(DateTime d) {
+    final l = d.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${l.month}月${l.day}日 ${two(l.hour)}:${two(l.minute)}';
   }
 }

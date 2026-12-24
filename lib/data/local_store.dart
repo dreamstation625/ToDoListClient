@@ -30,6 +30,7 @@ class LocalStore {
   static const _kLastBaseUrl = 'client.lastBaseUrl';
   static const _kTheme = 'client.theme';
   static const _kCalendarSync = 'client.calendarSync';
+  static const _kUpdateMirror = 'client.updateMirror';
 
   /* --- 实例地址 ------------------------------------------------------- */
 
@@ -56,6 +57,16 @@ class LocalStore {
 
   Future<void> saveThemeMode(String mode) async {
     await (await prefs).setString(_kTheme, mode);
+  }
+
+  /* --- 检查更新加速源 ------------------------------------------------ */
+
+  /// GitHub 加速源前缀（如 `https://gh-proxy.com/`）。空串表示直连。
+  Future<String> readUpdateMirror() async =>
+      (await prefs).getString(_kUpdateMirror) ?? '';
+
+  Future<void> saveUpdateMirror(String mirror) async {
+    await (await prefs).setString(_kUpdateMirror, mirror);
   }
 
   /* --- 会话 ----------------------------------------------------------- */

@@ -34,6 +34,7 @@ dependencies:
   file_picker: 13.4.1
   pdfx: ^2.11.1
   package_info_plus: 10.2.2
+  url_launcher: 6.3.3
 dev_dependencies:
   flutter_test:
     sdk: flutter

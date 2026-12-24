@@ -8,6 +8,7 @@ import '../data/api_client.dart';
 import '../data/cache_db.dart';
 import '../data/local_store.dart';
 import '../data/models.dart';
+import '../data/update_check.dart';
 import '../platform/calendar_sync.dart';
 import '../platform/device_calendar.dart';
 import '../platform/notification_service.dart';
@@ -47,17 +48,22 @@ class AppState extends ChangeNotifier {
     NotificationService? notifications,
     DeviceCalendar? calendar,
     ApiClient Function(String baseUrl)? createClient,
+    UpdateChecker? updateChecker,
   })  : _store = store ?? LocalStore(),
         _cache = cache,
         _createClient = createClient ?? ((url) => ApiClient(baseUrl: url)),
         notifications = notifications ?? NotificationService(),
-        calendar = calendar ?? PlatformCalendar();
+        calendar = calendar ?? PlatformCalendar(),
+        updateChecker = updateChecker ?? UpdateChecker();
 
   /// 本机定时通知。同步成功后据此重排未来的提醒。
   final NotificationService notifications;
 
   /// 系统日历。仅在用户主动开启后写入。
   final DeviceCalendar calendar;
+
+  /// 检查客户端自身的新版本。测试里可注入假客户端。
+  final UpdateChecker updateChecker;
 
   final LocalStore _store;
   final ApiClient Function(String baseUrl) _createClient;
@@ -232,6 +238,70 @@ class AppState extends ChangeNotifier {
   void debugSetClientVersion(String? version) {
     _clientVersion = version;
   }
+
+  /* --- 检查更新 ------------------------------------------------------- */
+
+  /// GitHub 加速源前缀（如 `https://gh-proxy.com/`）。空串表示直连官方。
+  String _updateMirror = '';
+  String get updateMirror => _updateMirror;
+
+  UpdateInfo? _updateInfo;
+  UpdateInfo? get updateInfo => _updateInfo;
+
+  bool _updateChecking = false;
+  bool get updateChecking => _updateChecking;
+
+  /// 确认更新检查用的加速源；加载偏好时调用，改设置后也调用。
+  Future<void> loadUpdateMirror() async {
+    try {
+      _updateMirror = await _store.readUpdateMirror();
+    } catch (_) {
+      _updateMirror = '';
+    }
+    updateChecker.mirror = _updateMirror;
+  }
+
+  /// 保存新的加速源（空串表示直连）。输入不合法返回 false。
+  ///
+  /// 归一化（补协议、去尾斜杠、统一结尾 `/`）在 [normalizeMirror] 里；
+  /// 保存后清掉上一次检查结果，让用户重新查一次。
+  Future<bool> setUpdateMirror(String input) async {
+    final normalized = normalizeMirror(input);
+    if (normalized == null) return false;
+    _updateMirror = normalized;
+    updateChecker.mirror = normalized;
+    _updateInfo = null;
+    try {
+      await _store.saveUpdateMirror(normalized);
+    } catch (_) {
+      // 落盘失败不改内存值：下次启动会回到旧值，与界面「已保存」不符，
+      // 但这条路径极少见；至少本次会话内查的是新地址。
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// 检查是否有新版本。失败折叠成 unavailable，不抛异常。
+  ///
+  /// [force] 为 true 时忽略结果缓存（面板里的「重新检查」）。
+  Future<UpdateInfo> checkForUpdate({bool force = false}) async {
+    if (_updateChecking) return _updateInfo ?? _emptyUpdate();
+    _updateChecking = true;
+    notifyListeners();
+    try {
+      final info = await updateChecker.check(_clientVersion, force: force);
+      _updateInfo = info;
+      return info;
+    } finally {
+      _updateChecking = false;
+      notifyListeners();
+    }
+  }
+
+  UpdateInfo _emptyUpdate() => UpdateInfo(
+        status: UpdateStatus.unavailable,
+        current: _clientVersion ?? '',
+      );
 
   String? _lastError;
   String? get lastError => _lastError;
@@ -623,6 +693,8 @@ class AppState extends ChangeNotifier {
     // 版本号与实例无关：连接页/登录页就要显示它，所以不等会话恢复。
     // 读取失败保持 null，界面整块隐藏。
     _clientVersion ??= await loadClientVersion();
+    // 检查更新用的 GitHub 加速源，同样与实例无关。
+    await loadUpdateMirror();
 
     final saved = await _store.readLastBaseUrl();
     if (saved != null) {

@@ -40,6 +40,25 @@ void main() {
         'body': body,
       };
 
+  String atomXml(List<(String, String)> entries) {
+    final buf = StringBuffer(
+      '<?xml version="1.0" encoding="UTF-8"?>\n'
+      '<feed xmlns="http://www.w3.org/2005/Atom">\n',
+    );
+    for (final (tag, updated) in entries) {
+      buf.write('<entry>\n'
+          '  <id>tag:github.com,2008:Repository/1480278462/$tag</id>\n'
+          '  <updated>$updated</updated>\n'
+          '  <link rel="alternate" type="text/html" '
+          'href="https://github.com/dreamstation625/ToDoListClient/releases/tag/$tag"/>\n'
+          '  <title>$tag</title>\n'
+          '  <content type="html">&lt;h2&gt;$tag&lt;/h2&gt;</content>\n'
+          '</entry>\n');
+    }
+    buf.write('</feed>');
+    return buf.toString();
+  }
+
   group('版本比较与归一化', () {
     test('按数字段比较：0.10.0 > 0.9.0，不是字符串比较', () {
       expect(
@@ -215,6 +234,61 @@ void main() {
         urls.first.toString(),
         startsWith('https://gh-proxy.com/https://api.github.com/'),
       );
+    });
+
+    test('API 全被限流（403）：退回 Atom 源仍能查到正式版', () async {
+      final urls = <Uri>[];
+      final checker = UpdateChecker(
+        client: MockClient((req) async {
+          urls.add(req.url);
+          if (req.url.toString().contains('api.github.com')) {
+            return http.Response(
+              '{"message":"API rate limit exceeded"}',
+              403,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response(atomXml([
+            ('v0.0.4', '2026-12-25T05:36:17Z'),
+            ('v0.0.4-pre', '2026-12-25T03:32:02Z'),
+          ]), 200, headers: {'content-type': 'application/atom+xml'});
+        }),
+      );
+      final info = await checker.check('v0.0.4-pre');
+      expect(info.status, UpdateStatus.update);
+      expect(info.latest, 'v0.0.4');
+      expect(info.releaseUrl, contains('/releases/tag/v0.0.4'));
+      expect(urls.any((u) => u.path.endsWith('/releases.atom')), isTrue);
+    });
+
+    test('Atom 源：跳过预发布条目找最新正式版', () async {
+      final checker = UpdateChecker(
+        client: MockClient((req) async {
+          if (req.url.toString().contains('api.github.com')) {
+            return http.Response('forbidden', 403);
+          }
+          return http.Response(atomXml([
+            ('v0.0.5-pre', '2026-12-26T00:00:00Z'),
+            ('v0.0.4', '2026-12-25T05:36:17Z'),
+            ('v0.0.3', '2026-12-25T01:39:05Z'),
+          ]), 200);
+        }),
+      );
+      final info = await checker.check('v0.0.2');
+      expect(info.status, UpdateStatus.update);
+      expect(info.latest, 'v0.0.4');
+    });
+
+    test('API 与 Atom 都失败：status=unavailable', () async {
+      final checker = UpdateChecker(
+        client: MockClient((req) async => http.Response('err', 403)),
+      );
+      final info = await checker.check('v0.0.4-pre');
+      expect(info.status, UpdateStatus.unavailable);
+    });
+
+    test('parseLatestStableFromAtom 无正式版条目返回 null', () {
+      expect(parseLatestStableFromAtom(atomXml([('v0.0.4-pre', '')])), isNull);
     });
 
     test('加速源为空时直连官方地址', () async {

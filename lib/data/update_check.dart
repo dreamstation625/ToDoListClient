@@ -174,6 +174,12 @@ const _ownerRepo = 'dreamstation625/ToDoListClient';
 /// `/latest` 只给「最新正式版」，仓库里只有预发布时返回 404；
 /// `/releases` 列表则可用于找「最新的非 draft 正式版」。两条路径都走
 /// 同一个可配置的加速源前缀。
+///
+/// **再退一层 Atom**：`api.github.com` 匿名限流（60 次/小时/IP，共享出口
+/// 很常见）会直接返回 403，这时两个 API 地址都拿不到数据，界面只剩
+/// 「暂时查不到更新」——明明 `github.com` 本身是通的。`releases.atom`
+/// 是 GitHub Releases 的公开 Atom 源（不占 API 配额、直连与镜像都能访问），
+/// 只当 API 全部失败时才用，作为最后兜底。
 class UpdateChecker {
   UpdateChecker({
     http.Client? client,
@@ -309,7 +315,8 @@ class UpdateChecker {
         if (r != null) return r;
       }
     }
-    return null;
+    // API 全部失败（典型是匿名限流 403）时退到 Atom 源。
+    return _fetchLatestFromAtom();
   }
 
   Future<Object?> _getJson(String url, Map<String, String> headers) async {
@@ -317,6 +324,28 @@ class UpdateChecker {
       final resp = await _http.get(Uri.parse(url), headers: headers).timeout(_timeout);
       if (resp.statusCode != 200) return null;
       return jsonDecode(utf8.decode(resp.bodyBytes));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 兜底：从 GitHub Releases 的 Atom 源找最新正式版。
+  ///
+  /// Atom 的 `<entry>` 每项有 `<title>`（tag）与 `<link href=.../tag/...>`；
+  /// 预发布条目没有单独标记，只能按 tag 是否带 `-pre`/`-rc` 这类后缀排除，
+  /// 因此和 API 路径共用 [isPrereleaseVersion] 同一个判据。
+  Future<GitHubRelease?> _fetchLatestFromAtom() async {
+    final url = buildUpdateUrl(
+      'https://github.com/$_ownerRepo/releases.atom',
+      mirror: mirror,
+    );
+    try {
+      final resp = await _http.get(
+        Uri.parse(url),
+        headers: {'User-Agent': 'todolistclient-update-check', 'Accept': 'application/atom+xml'},
+      ).timeout(_timeout);
+      if (resp.statusCode != 200) return null;
+      return parseLatestStableFromAtom(utf8.decode(resp.bodyBytes));
     } catch (_) {
       return null;
     }
@@ -341,6 +370,59 @@ class UpdateChecker {
       publishedAt: DateTime.tryParse((m['published_at'] as String?) ?? ''),
     );
   }
+}
+
+/// 从 GitHub Releases 的 Atom XML 里找最新正式版。
+///
+/// 不用 XML 解析库：结构固定（`<entry>` 列表，每项有指向 `.../releases/tag/...`
+/// 的 `<link>` 与 `<content type="html">`），手写提取足够，也避免为这个
+/// 兜底路径引入依赖。预发布条目按 tag 后缀排除（与 API 路径同一个
+/// [isPrereleaseVersion] 判据）。
+GitHubRelease? parseLatestStableFromAtom(String xml) {
+  final entries = RegExp(r'<entry>([\s\S]*?)</entry>').allMatches(xml);
+  for (final m in entries) {
+    final block = m.group(1) ?? '';
+    final link = RegExp(r'<link[^>]*href="([^"]+)"').firstMatch(block)?.group(1);
+    final id = RegExp(r'<id>([^<]+)</id>').firstMatch(block)?.group(1);
+    var tag = '';
+    if (link != null) {
+      final i = link.indexOf('/releases/tag/');
+      if (i >= 0) {
+        tag = Uri.decodeComponent(link.substring(i + '/releases/tag/'.length));
+      }
+    }
+    if (tag.isEmpty && id != null) {
+      final slash = id.lastIndexOf('/');
+      if (slash >= 0) tag = id.substring(slash + 1);
+    }
+    tag = tag.trim();
+    if (tag.isEmpty) continue;
+    if (isPrereleaseVersion(tag)) continue;
+
+    final content = RegExp(r'<content[^>]*>([\s\S]*?)</content>')
+            .firstMatch(block)
+            ?.group(1) ??
+        '';
+    final text = content
+        .replaceAll(RegExp(r'<[^>]+>'), ' ')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&amp;', '&');
+    final updated = RegExp(r'<updated>([^<]+)</updated>').firstMatch(block)?.group(1);
+
+    return GitHubRelease(
+      tagName: tag,
+      htmlUrl: link ??
+          'https://github.com/$_ownerRepo/releases/tag/${Uri.encodeComponent(tag)}',
+      draft: false,
+      prerelease: false,
+      body: text,
+      publishedAt: DateTime.tryParse(updated ?? ''),
+    );
+  }
+  return null;
 }
 
 /// 把 Release 说明裁剪成面板里显示的一小段：最多 4 行、每行 120 字。

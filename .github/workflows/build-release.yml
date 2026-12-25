@@ -4,11 +4,11 @@ name: Build & Release
 #
 # 触发：
 #   1. push 到 dev：每次推送构建一份 dev 预发布，固定覆盖同一条 Release
-#      （标签 dev-build，prerelease）。版本号 0.0.2-pre.<run_number>。
+#      （标签 dev-build，prerelease）。版本号 0.0.3-pre.<run_number>。
 #   2. push v* tag：发布正式版或预发布（prerelease），取决于 tag 指向的提交：
 #      - 指向 main 分支上的提交、且 tag 是 vX.Y.Z → 正式版
 #      - 指向 dev 分支上的提交，或 tag 带 -rc.1 这类后缀 → 预发布
-#      - 预发布版本号一律带 -pre 后缀：无后缀 tag 在 dev 提交上为 0.0.2-pre，
+#      - 预发布版本号一律带 -pre 后缀：无后缀 tag 在 dev 提交上为 0.0.3-pre，
 #        带后缀的 tag 原样保留（0.0.3-rc.1）
 #      （判定逻辑在 scripts/ci-meta.sh，不在这里写死，便于本地复跑验证）
 #   3. workflow_dispatch：手动重跑一次当前配置（只允许在 dev 或 tag 上）。

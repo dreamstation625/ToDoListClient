@@ -12,6 +12,7 @@ import '../data/update_check.dart';
 import '../platform/calendar_sync.dart';
 import '../platform/device_calendar.dart';
 import '../platform/notification_service.dart';
+import '../platform/startup_manager.dart';
 
 /// 会话状态机。
 ///
@@ -47,6 +48,7 @@ class AppState extends ChangeNotifier {
     CacheDb? cache,
     NotificationService? notifications,
     DeviceCalendar? calendar,
+    StartupManager? startup,
     ApiClient Function(String baseUrl)? createClient,
     UpdateChecker? updateChecker,
   })  : _store = store ?? LocalStore(),
@@ -54,6 +56,7 @@ class AppState extends ChangeNotifier {
         _createClient = createClient ?? ((url) => ApiClient(baseUrl: url)),
         notifications = notifications ?? NotificationService(),
         calendar = calendar ?? PlatformCalendar(),
+        startup = startup ?? PlatformStartup(),
         updateChecker = updateChecker ?? UpdateChecker();
 
   /// 本机定时通知。同步成功后据此重排未来的提醒。
@@ -61,6 +64,9 @@ class AppState extends ChangeNotifier {
 
   /// 系统日历。仅在用户主动开启后写入。
   final DeviceCalendar calendar;
+
+  /// 开机自启动（目前仅 Windows）。状态以系统为准，不落盘。
+  final StartupManager startup;
 
   /// 检查客户端自身的新版本。测试里可注入假客户端。
   final UpdateChecker updateChecker;
@@ -302,6 +308,48 @@ class AppState extends ChangeNotifier {
         status: UpdateStatus.unavailable,
         current: _clientVersion ?? '',
       );
+
+  /* --- 开机自启动 ------------------------------------------------------ */
+
+  StartupStatus? _startupStatus;
+  StartupStatus? get startupStatus => _startupStatus;
+
+  bool _startupBusy = false;
+  bool get startupBusy => _startupBusy;
+
+  /// 从系统读一次当前状态。只在设置页可见且平台支持时调用。
+  Future<void> loadStartupStatus() async {
+    if (!startup.supported) {
+      _startupStatus = StartupStatus.unsupported;
+      notifyListeners();
+      return;
+    }
+    _startupStatus = await startup.getStatus();
+    notifyListeners();
+  }
+
+  /// 请求开启 / 关闭开机自启动。返回操作后的真实状态。
+  ///
+  /// 不落盘本地偏好：状态在系统里（MSIX 的 StartupTask 或 Run 注册表项），
+  /// 以系统回报为准；用户也可能在任务管理器里改过。
+  Future<StartupStatus> setStartupEnabled(bool enabled) async {
+    if (!startup.supported) {
+      _startupStatus = StartupStatus.unsupported;
+      notifyListeners();
+      return StartupStatus.unsupported;
+    }
+    if (_startupBusy) return _startupStatus ?? StartupStatus.unavailable;
+    _startupBusy = true;
+    notifyListeners();
+    try {
+      final status = await startup.setEnabled(enabled);
+      _startupStatus = status;
+      return status;
+    } finally {
+      _startupBusy = false;
+      notifyListeners();
+    }
+  }
 
   String? _lastError;
   String? get lastError => _lastError;
@@ -695,6 +743,15 @@ class AppState extends ChangeNotifier {
     _clientVersion ??= await loadClientVersion();
     // 检查更新用的 GitHub 加速源，同样与实例无关。
     await loadUpdateMirror();
+    // 开机自启动状态在系统里（注册表 / StartupTask），启动时读一次，
+    // 让设置页第一次打开就有真实值。不支持的平台不调通道。
+    if (startup.supported) {
+      try {
+        _startupStatus = await startup.getStatus();
+      } catch (_) {
+        // 读不到不影响启动；设置页会重新读一次。
+      }
+    }
 
     final saved = await _store.readLastBaseUrl();
     if (saved != null) {

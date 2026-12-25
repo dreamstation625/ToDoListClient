@@ -16,6 +16,8 @@ import 'package:todolistclient/features/settings/settings_view.dart';
 /// 锁住四件事：
 ///   1. 版本比较按数字段（0.10.0 > 0.9.0，不能字符串比）；
 ///   2. 四态互不冒充（有新版本 / 已是最新 / 预发布无从比对 / 查不到）；
+///      预发布遇到同基础版本或更新的正式版报「有新版本」，只有领先于
+///      所有正式版时才报 unsupported；
 ///   3. GitHub 加速源：归一化与拼 URL，请求确实走镜像前缀；
 ///   4. 设置页真实渲染并随状态显示结论。
 void main() {
@@ -128,16 +130,42 @@ void main() {
       expect(info.latest, 'v0.0.2');
     });
 
-    test('预发布当前版本：status=unsupported（不拿它和正式版比）', () async {
+    test('预发布遇到同基础版本的正式版：status=update（0.0.3-pre.12 → v0.0.3）', () async {
+      final checker = UpdateChecker(
+        client: MockClient((req) async => http.Response(
+              jsonEncode(releaseJson(tag: 'v0.0.3')),
+              200,
+            )),
+      );
+      // 预发布不是正式版：上游正式版基础版本相同时，正式版就是可升级目标。
+      final info = await checker.check('v0.0.3-pre.12');
+      expect(info.status, UpdateStatus.update);
+      expect(info.available, isTrue);
+      expect(info.latest, 'v0.0.3');
+      expect(info.releaseUrl, contains('/releases/tag/v0.0.3'));
+    });
+
+    test('预发布落后于更新的正式版：status=update（0.0.2-pre.8 → v0.0.3）', () async {
+      final checker = UpdateChecker(
+        client: MockClient((req) async => http.Response(
+              jsonEncode(releaseJson(tag: 'v0.0.3')),
+              200,
+            )),
+      );
+      final info = await checker.check('v0.0.2-pre.8');
+      expect(info.status, UpdateStatus.update);
+      expect(info.available, isTrue);
+      expect(info.latest, 'v0.0.3');
+    });
+
+    test('预发布领先于所有正式版：status=unsupported（0.0.3-pre.12 时上游最新正式版还是 v0.0.2）', () async {
       final checker = UpdateChecker(
         client: MockClient((req) async => http.Response(
               jsonEncode(releaseJson(tag: 'v0.0.2')),
               200,
             )),
       );
-      // 预发布 v0.0.2-pre.8 按数字段其实「大于」v0.0.2，
-      // 若直接比较会得出「已是最新」——这是误导，必须是 unsupported。
-      final info = await checker.check('v0.0.2-pre.8');
+      final info = await checker.check('v0.0.3-pre.12');
       expect(info.status, UpdateStatus.unsupported);
       expect(info.available, isFalse);
       expect(info.latest, 'v0.0.2');

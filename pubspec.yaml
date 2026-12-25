@@ -88,3 +88,9 @@ msix_config:
   languages: zh-cn
   # 允许用户选择安装位置，同时不要求管理员权限（按用户安装）。
   install_certificate: false
+  # 开机自启动：清单里声明 desktop:StartupTask（TaskId 与
+  # windows/runner/startup_channel.cpp 里的 kStartupTaskId 一致），
+  # 默认 Enabled=false，由应用内开关通过 StartupTask.RequestEnableAsync 开启。
+  startup_task:
+    task_id: todolistclient
+    enabled: false

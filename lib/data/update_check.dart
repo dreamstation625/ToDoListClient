@@ -61,13 +61,13 @@ class UpdateInfo {
 }
 
 enum UpdateStatus {
-  /// 存在比当前更新的正式版。
+  /// 存在比当前更新的正式版；预发布构建遇到同基础版本或更高的正式版也算。
   update,
 
   /// 已是最新正式版。
   latest,
 
-  /// 当前是预发布/dev 构建，没有可比的基准（正式版才算数）。
+  /// 当前是预发布/dev 构建，且上游还没有不低于它的正式版——没有可比的基准。
   unsupported,
 
   /// 查不到：没连上 GitHub、被墙、仓库没有正式发布等。
@@ -244,9 +244,13 @@ class UpdateChecker {
       );
     }
 
-    // 预发布构建（带 -pre/-rc 的当前版本）不比正式版：拿它和上一个
-    // 正式版比会得出「有新版本」的误导结论，而它自己可能已经领先。
-    if (isPrereleaseVersion(cur)) {
+    // 预发布构建（带 -pre/-rc 的当前版本）：
+    //   - 上游正式版的基础版本 ≥ 当前基础版本（如 0.0.3-pre.12 → v0.0.3）：
+    //     正式版就是可升级的目标，报「有新版本」——预发布不等于正式版；
+    //   - 当前预发布领先于所有正式版（如 0.0.3-pre.12 时上游最新正式版
+    //     还是 0.0.2）：没有可比的基准，不能断言「已是最新」，报 unsupported。
+    final pre = isPrereleaseVersion(cur);
+    if (pre && isNewerVersion(curParts, latestParts)) {
       return _cached = UpdateInfo(
         status: UpdateStatus.unsupported,
         current: cur,
@@ -256,7 +260,7 @@ class UpdateChecker {
       );
     }
 
-    if (!isNewerVersion(latestParts, curParts)) {
+    if (!pre && !isNewerVersion(latestParts, curParts)) {
       return _cached = UpdateInfo(
         status: UpdateStatus.latest,
         current: cur,

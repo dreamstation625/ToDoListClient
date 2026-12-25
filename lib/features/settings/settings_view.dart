@@ -8,6 +8,7 @@ import '../../data/api_client.dart';
 import '../../data/update_check.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
+import '../../platform/startup_manager.dart';
 import '../connect/connect_page.dart';
 import '../trash/trash_page.dart';
 
@@ -38,6 +39,11 @@ class _SettingsViewState extends State<SettingsView> {
     _mirror = TextEditingController(text: widget.state.updateMirror);
     // 检查更新是异步状态（updateInfo / updateChecking），需要跟随 state 重建。
     widget.state.addListener(_onState);
+    // 开机自启动状态以系统为准：每次进设置页顺手读一次，用户在任务管理器
+    // 里改了状态再回到这里能看到真实值。不支持的平台不调通道。
+    if (widget.state.startup.supported) {
+      widget.state.loadStartupStatus();
+    }
   }
 
   void _onState() {
@@ -150,6 +156,27 @@ class _SettingsViewState extends State<SettingsView> {
       ),
     );
     if (ok == true) await widget.state.forgetInstance();
+  }
+
+  /// 切换开机自启动。状态以系统回报为准，不本地猜测。
+  Future<void> _toggleStartup(bool enable) async {
+    if (widget.state.startupBusy) return;
+    final status = await widget.state.setStartupEnabled(enable);
+    if (!mounted) return;
+    switch (status) {
+      case StartupStatus.enabled:
+        widget.toast.show('已开启开机自启动');
+      case StartupStatus.disabled:
+        widget.toast.show('已关闭开机自启动');
+      case StartupStatus.disabledByUser:
+        widget.toast.error('系统里曾关掉过，请到「设置 → 应用 → 启动」手动开启');
+      case StartupStatus.disabledByPolicy:
+        widget.toast.error('开机自启动被系统策略禁用');
+      case StartupStatus.unsupported:
+        widget.toast.error('当前运行方式不支持开机自启动');
+      case StartupStatus.unavailable:
+        widget.toast.error('读取不到开机自启动状态');
+    }
   }
 
   /// 开启前先确认：用户得知道我们会往他的系统日历里写东西。
@@ -321,6 +348,19 @@ class _SettingsViewState extends State<SettingsView> {
             ],
           ),
         ),
+
+        // --- 开机自启动（仅 Windows） ---
+        // 放在实例信息下面、检查更新上面：属于本机行为偏好。
+        // 只在平台支持时出现——不给点了只会报错的开关。
+        if (widget.state.startup.supported) ...[
+          const SizedBox(height: Space.x5),
+          _StartupBlock(
+            state: widget.state,
+            colors: c,
+            onToggle: _toggleStartup,
+            onOpenSettings: () => _openLink('ms-settings:startupapps'),
+          ),
+        ],
 
         const SizedBox(height: Space.x6),
         // --- 检查更新 ---
@@ -819,11 +859,102 @@ class _SettingRowState extends State<_SettingRow> {
   }
 }
 
+/// 开机自启动区块（仅 Windows）。
+///
+/// 状态来自系统（MSIX 的 StartupTask 或免安装版的 Run 注册表项），
+/// 不另存本地开关：用户可能在任务管理器里关过，本地缓存的「开」会骗人。
+/// 四类不可开启的原因各说各的，不把「被策略禁用」说成「点了没反应」。
+class _StartupBlock extends StatelessWidget {
+  const _StartupBlock({
+    required this.state,
+    required this.colors,
+    required this.onToggle,
+    required this.onOpenSettings,
+  });
+
+  final AppState state;
+  final AppColors colors;
+  final Future<void> Function(bool enable) onToggle;
+  final VoidCallback onOpenSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    final status = state.startupStatus;
+    final busy = state.startupBusy;
+    final enabled = status == StartupStatus.enabled;
+    final statusText = switch (status) {
+      StartupStatus.enabled => '已开启，登录 Windows 后自动启动',
+      StartupStatus.disabled => '未开启，登录后不会自动启动',
+      StartupStatus.disabledByUser => '已在系统设置里关闭，需手动重新开启',
+      StartupStatus.disabledByPolicy => '被系统策略禁用，无法从应用内开启',
+      StartupStatus.unsupported => '当前运行方式不支持开机自启动',
+      StartupStatus.unavailable => '暂时读不到状态',
+      null => '读取中…',
+    };
+    // 用户关掉的（disabledByUser）不能从应用内开启：Windows 不允许绕过
+    // 用户选择，RequestEnableAsync 会原样返回 DisabledByUser。
+    final canToggle = !busy &&
+        (status == StartupStatus.enabled || status == StartupStatus.disabled);
+
+    return Container(
+      padding: const EdgeInsets.only(top: Space.x4),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: c.lineSoft)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('开机自启动', style: Type.label(c)),
+              const SizedBox(width: Space.x3),
+              Expanded(
+                child: Text(statusText, style: Type.tiny(c).copyWith(color: c.ink4)),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.x3),
+          Wrap(
+            spacing: Space.x2,
+            runSpacing: Space.x2,
+            children: [
+              if (canToggle)
+                Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: GhostButton(
+                    label: busy
+                        ? '处理中…'
+                        : (enabled ? '关闭开机自启动' : '开启开机自启动'),
+                    danger: enabled,
+                    onTap: () => onToggle(!enabled),
+                  ),
+                ),
+              if (status == StartupStatus.disabledByUser)
+                Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: GhostButton(
+                    label: '打开系统设置',
+                    icon: Icons.open_in_new_rounded,
+                    onTap: onOpenSettings,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 检查更新区块。
 ///
 /// 三条设计取舍（与 ToDoListCloud 的更新面板口径一致）：
-///   1. **四态如实说**：有新版本 / 已是最新 / 预发布构建 / 查不到，各说各的，
-///      不把「连不上」说成「已是最新」。
+///   1. **四态如实说**：有新版本 / 已是最新 / 预发布尚无对应正式版 / 查不到，
+///      各说各的，不把「连不上」说成「已是最新」。预发布遇到同基础版本或
+///      更新的正式版报「有新版本」，不是 unsupported。
 ///   2. **不在打开设置页时自动查**：点「检查更新」才发起请求。自建场景
 ///      常在内网，Github 不通时不该让人每次进设置都等一次超时。
 ///   3. **加速源可配置**：国内直连 api.github.com 经常失败，填一个镜像前缀
@@ -983,7 +1114,7 @@ class _UpdateBlock extends StatelessWidget {
       UpdateStatus.latest =>
         '上游 ${info.latest ?? '—'}，当前 $cur，无需更新。${info.checkedAt != null ? '检查于 ${_fmt(info.checkedAt!)}。' : ''}',
       UpdateStatus.unsupported =>
-        '预发布构建没有可比的正式版基准${info.latest != null ? '（上游最新正式版 ${info.latest}）' : ''}。',
+        '预发布构建还没有对应的正式版${info.latest != null ? '（上游最新正式版 ${info.latest}）' : ''}。',
       UpdateStatus.unavailable => '没连上 GitHub 或查不到正式版本，可在下方填加速源后重试。',
     };
     return Column(

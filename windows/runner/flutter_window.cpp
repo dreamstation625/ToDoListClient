@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "startup_channel.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +26,12 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  // 自启动通道的 WinRT 调用要离开主线程（STA）执行再回主线程回复。
+  flutter::FlutterEngine* engine = flutter_controller_->engine();
+  RegisterStartupChannel(engine->messenger(),
+                         [engine](std::function<void()> task) {
+                           engine->PostPlatformThreadTask(std::move(task));
+                         });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

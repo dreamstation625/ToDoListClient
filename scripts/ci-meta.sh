@@ -3,18 +3,18 @@
 #
 # 两种触发：
 #   1. push 到 dev（或手动 dispatch 在 dev 上）：固定预发布标签 `dev-build`，
-#      每次构建覆盖同一条 Release。版本形如 `0.0.5-pre.<dev序号>`。
+#      每次构建覆盖同一条 Release。版本形如 `0.0.6-pre.<dev序号>`。
 #   2. push v* tag：按 tag 指向的提交与标签形态判定
 #      - 提交在 origin/main 里 且 标签是 vX.Y.Z（无后缀）→ 正式版（非 prerelease）
 #      - 提交只在 origin/dev 里，或标签带 -rc.1 这类后缀 → 预发布（prerelease）
 #      - 提交两边都不在 → 报错，不猜归属
 #
 # **所有预发布版本号都带 `-pre` 后缀**（正式版不带）：
-#   - dev 构建：`<基础版本>-pre.<dev序号>`，如 0.0.5-pre.1、0.0.5-pre.2
+#   - dev 构建：`<基础版本>-pre.<dev序号>`，如 0.0.6-pre.1、0.0.6-pre.2
 #     「dev序号」按当前基础版本重新计数：把 pubspec.yaml 的 version 改成该基础
 #     版本的提交算 1，之后每多一个提交 +1；基础版本升级后从 1 重新开始
-#   - 标签本身已带后缀（如 v0.0.5-rc.1）：保持原样，不再追加 -pre
-#   - 无后缀标签但提交只在 dev（尚未进 main）：版本号补 `-pre`，如 v0.0.5 → 0.0.5-pre
+#   - 标签本身已带后缀（如 v0.0.6-rc.1）：保持原样，不再追加 -pre
+#   - 无后缀标签但提交只在 dev（尚未进 main）：版本号补 `-pre`，如 v0.0.6 → 0.0.6-pre
 #
 # 输出（GITHUB_OUTPUT key=value）：
 #   kind          dev | tag
@@ -123,12 +123,12 @@ else
 
   base_ver=$(sed -n -E 's/^version: *([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml | head -1)
   if [ -z "$base_ver" ]; then
-    echo "::error::无法从 pubspec.yaml 读取基础版本（需要形如 version: 0.0.5+1）" >&2
+    echo "::error::无法从 pubspec.yaml 读取基础版本（需要形如 version: 0.0.6+1）" >&2
     exit 1
   fi
   # dev 构建的流水号按「当前基础版本」重新计数：上一次把 pubspec.yaml 的
   # version 改成这个基础版本的提交算第 1 个，之后每多一个提交 +1。
-  # 这样基础版本一升（0.0.4 → 0.0.5），预发布编号从 0.0.5-pre.1 重新开始，
+  # 这样基础版本一升（0.0.5 → 0.0.6），预发布编号从 0.0.6-pre.1 重新开始，
   # 而不是跟着 GITHUB_RUN_NUMBER 越涨越长。
   # git log -S 在这里不可用：它会命中「加入该版本号」的提交（通常是更早的
   # 一次改版），-G 正则里的 ^ / * 也在不同 grep 实现下表现不一致；

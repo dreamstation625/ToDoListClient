@@ -31,6 +31,7 @@ class LocalStore {
   static const _kTheme = 'client.theme';
   static const _kCalendarSync = 'client.calendarSync';
   static const _kUpdateMirror = 'client.updateMirror';
+  static const _kCloseToTray = 'client.closeToTray';
 
   /* --- 实例地址 ------------------------------------------------------- */
 
@@ -67,6 +68,16 @@ class LocalStore {
 
   Future<void> saveUpdateMirror(String mirror) async {
     await (await prefs).setString(_kUpdateMirror, mirror);
+  }
+
+  /* --- 关闭窗口时隐藏到托盘 ------------------------------------------ */
+
+  /// 默认开启：Windows 托盘常驻，关闭窗口只是隐藏，不退出。
+  Future<bool> readCloseToTray() async =>
+      (await prefs).getBool(_kCloseToTray) ?? true;
+
+  Future<void> saveCloseToTray(bool enabled) async {
+    await (await prefs).setBool(_kCloseToTray, enabled);
   }
 
   /* --- 会话 ----------------------------------------------------------- */

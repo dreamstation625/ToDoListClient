@@ -13,6 +13,7 @@ import '../platform/calendar_sync.dart';
 import '../platform/device_calendar.dart';
 import '../platform/notification_service.dart';
 import '../platform/startup_manager.dart';
+import '../platform/tray_manager.dart';
 
 /// 会话状态机。
 ///
@@ -49,6 +50,7 @@ class AppState extends ChangeNotifier {
     NotificationService? notifications,
     DeviceCalendar? calendar,
     StartupManager? startup,
+    TrayManager? tray,
     ApiClient Function(String baseUrl)? createClient,
     UpdateChecker? updateChecker,
   })  : _store = store ?? LocalStore(),
@@ -57,6 +59,7 @@ class AppState extends ChangeNotifier {
         notifications = notifications ?? NotificationService(),
         calendar = calendar ?? PlatformCalendar(),
         startup = startup ?? PlatformStartup(),
+        tray = tray ?? PlatformTray(),
         updateChecker = updateChecker ?? UpdateChecker();
 
   /// 本机定时通知。同步成功后据此重排未来的提醒。
@@ -67,6 +70,9 @@ class AppState extends ChangeNotifier {
 
   /// 开机自启动（目前仅 Windows）。状态以系统为准，不落盘。
   final StartupManager startup;
+
+  /// 系统托盘与「关闭窗口时隐藏到托盘」（目前仅 Windows）。
+  final TrayManager tray;
 
   /// 检查客户端自身的新版本。测试里可注入假客户端。
   final UpdateChecker updateChecker;
@@ -349,6 +355,35 @@ class AppState extends ChangeNotifier {
       _startupBusy = false;
       notifyListeners();
     }
+  }
+
+  /* --- 关闭窗口时隐藏到托盘 ---------------------------------------------- */
+
+  /// 关闭窗口时是否隐藏到托盘。默认 true（托盘常驻，关闭不退出）。
+  /// 与开机自启动不同，这是本机偏好：落盘在 SharedPreferences。
+  bool _closeToTray = true;
+  bool get closeToTray => _closeToTray;
+
+  /// 读本机偏好并通知原生侧。启动时调一次，保证托盘行为与设置一致。
+  Future<void> loadTrayPreference() async {
+    try {
+      _closeToTray = await _store.readCloseToTray();
+    } catch (_) {
+      _closeToTray = true;
+    }
+    await tray.setCloseToTray(_closeToTray);
+  }
+
+  /// 修改「关闭窗口时隐藏到托盘」并落盘。界面立即切换，不等原生回复。
+  Future<void> setCloseToTray(bool enabled) async {
+    _closeToTray = enabled;
+    notifyListeners();
+    try {
+      await _store.saveCloseToTray(enabled);
+    } catch (_) {
+      // 落盘失败时本次会话内仍按新值生效，下次启动回到旧值。
+    }
+    await tray.setCloseToTray(enabled);
   }
 
   String? _lastError;
@@ -743,6 +778,8 @@ class AppState extends ChangeNotifier {
     _clientVersion ??= await loadClientVersion();
     // 检查更新用的 GitHub 加速源，同样与实例无关。
     await loadUpdateMirror();
+    // 关闭窗口是否隐藏到托盘：本机偏好，同时要通知原生侧。
+    await loadTrayPreference();
     // 开机自启动状态在系统里（注册表 / StartupTask），启动时读一次，
     // 让设置页第一次打开就有真实值。不支持的平台不调通道。
     if (startup.supported) {

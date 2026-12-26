@@ -362,6 +362,13 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ],
 
+        // --- 关闭窗口时（仅 Windows，托盘） ---
+        // 和开机自启动一样属于本机行为偏好，紧挨着放。
+        if (widget.state.tray.supported) ...[
+          const SizedBox(height: Space.x5),
+          _TrayBlock(state: widget.state, colors: c),
+        ],
+
         const SizedBox(height: Space.x6),
         // --- 检查更新 ---
         // 放在实例信息下面：它是「关于这个客户端」的补充，不是高频操作。
@@ -942,6 +949,52 @@ class _StartupBlock extends StatelessWidget {
                   ),
                 ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 关闭窗口时的行为（仅 Windows，托盘）。
+///
+/// 默认「隐藏到托盘」：托盘常驻应用图标，关闭按钮不退出程序。
+/// 选「直接退出」则关闭按钮按普通窗口处理。偏好落盘在本机。
+class _TrayBlock extends StatelessWidget {
+  const _TrayBlock({required this.state, required this.colors});
+
+  final AppState state;
+  final AppColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    return Container(
+      padding: const EdgeInsets.only(top: Space.x4),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: c.lineSoft)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('关闭窗口时', style: Type.label(c)),
+              const SizedBox(width: Space.x3),
+              Expanded(
+                child: Text(
+                  '托盘图标常驻任务栏通知区域，左键单击重新打开',
+                  style: Type.tiny(c).copyWith(color: c.ink4),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.x3),
+          _SegmentedRow<bool>(
+            options: const [('隐藏到托盘', true), ('直接退出', false)],
+            value: state.closeToTray,
+            onChanged: (v) => state.setCloseToTray(v),
+            colors: c,
           ),
         ],
       ),

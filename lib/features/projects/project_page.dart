@@ -8,14 +8,20 @@ import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart' show GhostButton;
-import 'project_detail_page.dart';
+import '../tasks/quick_add.dart';
+import '../tasks/task_detail.dart';
+import '../tasks/task_row.dart';
+import 'project_list_page.dart';
+import 'project_widgets.dart';
 
-/// 项目列表页。
+/// 「项目」标签页。
 ///
-/// 只负责一件事：把项目树列出来，点某个项目就压栈进详情。
-/// 选中态不放在这里——那是详情页的事。原来这一页自己维护 `projectId`
-/// 在两个分支之间切换，代价是它必须同时实现「进入」和「返回」，
-/// 而现在返回归 Navigator：pop 自带动画，系统返回键和路由栈天然一致。
+/// 与 Web 工作台对齐：默认落在「全部任务」——跨项目、含已完成/已取消，
+/// 按未完成与已结束分组；每条任务行带所属项目名。之前这一页只列项目
+/// 文件夹，用户要看全部任务得逐个点进项目，也没有一个「所有任务」的总览。
+///
+/// 项目树（新建 / 重命名 / 删除 / 逐项目查看）通过头部「项目」按钮压栈
+/// 进入 [ProjectListPage]：低频的管理动作不占默认视图的主位，但入口保留。
 class ProjectPage extends StatefulWidget {
   const ProjectPage({super.key, required this.state, required this.toast});
 
@@ -28,9 +34,24 @@ class ProjectPage extends StatefulWidget {
 
 class _ProjectPageState extends State<ProjectPage>
     with AutomaticKeepAliveClientMixin {
-  List<Project> _projects = const [];
-  bool _loadingProjects = true;
-  String? _projectsError;
+  static const _pageSize = 100;
+
+  Map<String, String> _projectNames = const {};
+
+  List<Task> _tasks = const [];
+  int _total = 0;
+  String? _nextCursor;
+  bool _loading = true;
+  bool _loadingMore = false;
+  String? _error;
+  String? _pendingId;
+
+  final Set<TaskStatus> _statusFilter = {};
+  String _sort = '';
+  bool _descending = false;
+
+  /// 请求代号：快速切换筛选时只认最后一次请求，避免旧响应覆盖新结果。
+  int _requestSeq = 0;
 
   @override
   bool get wantKeepAlive => true;
@@ -39,16 +60,11 @@ class _ProjectPageState extends State<ProjectPage>
   void initState() {
     super.initState();
     _loadProjects();
+    _loadTasks();
   }
 
   Future<void> _loadProjects() async {
-    setState(() {
-      _loadingProjects = true;
-      _projectsError = null;
-    });
     try {
-      // 项目树走缓存回退：断网时仍能浏览上次同步的项目结构，
-      // 否则整个「项目」标签页会变成一片错误提示。
       final list = await widget.state.cached<List<Project>>(
         key: 'projects',
         fetch: () async {
@@ -59,66 +75,178 @@ class _ProjectPageState extends State<ProjectPage>
       );
       if (!mounted) return;
       setState(() {
-        _projects = list;
-        _loadingProjects = false;
+        _projectNames = _flattenNames(list);
+      });
+    } catch (_) {
+      // 项目名拉不到只影响行上的项目标签，不该把任务列表也打成错误页。
+    }
+  }
+
+  static Map<String, String> _flattenNames(List<Project> nodes) {
+    final out = <String, String>{};
+    void walk(List<Project> list) {
+      for (final p in list) {
+        out[p.id] = p.name;
+        walk(p.children);
+      }
+    }
+
+    walk(nodes);
+    return out;
+  }
+
+  String _filterKey() =>
+      '${_statusFilter.map((s) => s.wire).join(',')}:$_sort:$_descending';
+
+  Future<void> _loadTasks() async {
+    final seq = ++_requestSeq;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _loadingMore = false;
+    });
+    try {
+      final key = 'all_tasks:${_filterKey()}';
+      final page = await widget.state.cached<TaskListPage>(
+        key: key,
+        fetch: () async {
+          final raw = await widget.state.api.tasksRaw(
+            status: _statusFilter.toList(),
+            sort: _sort.isEmpty ? null : _sort,
+            descending: _descending,
+            limit: _pageSize,
+          );
+          return (value: TaskListPage.fromJson(raw), snapshot: raw);
+        },
+        decode: (json) =>
+            TaskListPage.fromJson((json as Map).cast<String, dynamic>()),
+      );
+      if (!mounted || seq != _requestSeq) return;
+      setState(() {
+        _tasks = page.items;
+        _total = page.total;
+        _nextCursor = page.nextCursor;
+        _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _requestSeq) return;
       setState(() {
-        _projectsError = e.toString();
-        _loadingProjects = false;
+        _error = e.toString();
+        _loading = false;
+        _tasks = const [];
+        _total = 0;
+        _nextCursor = null;
       });
     }
   }
 
-  Future<void> _createProject() async {
-    final name = await _promptName();
-    if (name == null || name.isEmpty) return;
+  Future<void> _loadMore() async {
+    final cursor = _nextCursor;
+    if (cursor == null || cursor.isEmpty || _loadingMore) return;
+    final seq = _requestSeq;
+    setState(() => _loadingMore = true);
     try {
-      await widget.state.api.createProject(name);
-      await _loadProjects();
-      widget.state.bumpRevision();
-      widget.toast.show('已创建项目');
+      final raw = await widget.state.api.tasksRaw(
+        status: _statusFilter.toList(),
+        sort: _sort.isEmpty ? null : _sort,
+        descending: _descending,
+        limit: _pageSize,
+        cursor: cursor,
+      );
+      if (!mounted || seq != _requestSeq) return;
+      final page = TaskListPage.fromJson(raw);
+      final seen = _tasks.map((t) => t.id).toSet();
+      setState(() {
+        _tasks = [
+          ..._tasks,
+          ...page.items.where((t) => !seen.contains(t.id)),
+        ];
+        _total = page.total;
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+      });
     } catch (e) {
       if (!mounted) return;
+      setState(() => _loadingMore = false);
       widget.toast.error(e.toString());
     }
   }
 
-  Future<String?> _promptName() {
-    final c = AppTheme.of(context).colors;
-    final controller = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: c.surface,
-        title: Text('新建项目', style: Type.title(c)),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: Type.body(c),
-          decoration: InputDecoration(
-            hintText: '项目名',
-            hintStyle: Type.body(c).copyWith(color: c.ink4),
-            enabledBorder:
-                UnderlineInputBorder(borderSide: BorderSide(color: c.line)),
-            focusedBorder:
-                UnderlineInputBorder(borderSide: BorderSide(color: c.ink)),
-          ),
-          onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text('取消', style: Type.small(c)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-            child: Text('创建', style: Type.small(c).copyWith(color: c.ink)),
-          ),
-        ],
-      ),
-    );
+  /// 状态转换成功后把结果写回列表。
+  ///
+  /// 当前有状态筛选时，新状态若不在筛选里就把这行移出列表——否则筛选
+  /// 结果里会留一条「已完成」却挂在「待开始」筛选下的矛盾行。
+  void _applyTask(Task next) {
+    final dropped =
+        _statusFilter.isNotEmpty && !_statusFilter.contains(next.status);
+    setState(() {
+      if (dropped) {
+        _tasks = _tasks.where((t) => t.id != next.id).toList();
+        if (_total > 0) _total--;
+      } else {
+        _tasks = _tasks.map((t) => t.id == next.id ? next : t).toList();
+      }
+      _pendingId = null;
+    });
+  }
+
+  Future<void> _toggle(Task task) async {
+    if (_pendingId != null) return;
+    setState(() => _pendingId = task.id);
+    try {
+      final next = task.status == TaskStatus.completed
+          ? await widget.state.api.reopen(task.id)
+          : await widget.state.api.complete(task.id);
+      widget.state.bumpRevision(remindersChanged: true);
+      if (!mounted) return;
+      _applyTask(next);
+      if (next.status == TaskStatus.completed) widget.toast.show('完成');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _pendingId = null);
+      widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _start(Task task) async {
+    if (_pendingId != null) return;
+    setState(() => _pendingId = task.id);
+    try {
+      final next = await widget.state.api.start(task.id);
+      if (!mounted) return;
+      _applyTask(next);
+      widget.state.bumpRevision();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _pendingId = null);
+      widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _pickToday(Task task) async {
+    try {
+      await widget.state.api.pickToday(task.id);
+      widget.state.bumpRevision();
+      if (mounted) widget.toast.show('已加入今天');
+    } catch (e) {
+      if (mounted) widget.toast.error(e.toString());
+    }
+  }
+
+  Future<void> _newTask() async {
+    await QuickAddSheet.show(context, widget.state, widget.toast);
+    if (mounted) await _loadTasks();
+  }
+
+  Future<void> _openProjects() async {
+    await ProjectListPage.open(context, widget.state, widget.toast);
+    if (!mounted) return;
+    await Future.wait([_loadProjects(), _loadTasks()]);
+  }
+
+  Future<void> _openTask(Task task) async {
+    await TaskDetailPage.show(context, widget.state, widget.toast, task.id);
+    if (mounted) await _loadTasks();
   }
 
   @override
@@ -127,8 +255,73 @@ class _ProjectPageState extends State<ProjectPage>
     final c = AppTheme.of(context).colors;
     final width = MediaQuery.sizeOf(context).width;
     final pad = width >= 1200 ? Space.x9 : (width >= 700 ? Space.x6 : Space.x4);
+    final bottomInset = kBottomInset(context);
 
-    if (_loadingProjects) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(pad, Space.x8, pad, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(child: Text('全部任务', style: Type.displayMedium(c))),
+                  GhostButton(
+                    label: '项目',
+                    icon: Icons.folder_outlined,
+                    onTap: _openProjects,
+                  ),
+                  const SizedBox(width: Space.x2),
+                  GhostButton(
+                    label: '+ 新建',
+                    onTap: _newTask,
+                  ),
+                ],
+              ),
+              const SizedBox(height: Space.x5),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TaskStatusChips(
+                      selected: _statusFilter,
+                      onChanged: (next) {
+                        setState(() {
+                          _statusFilter
+                            ..clear()
+                            ..addAll(next);
+                        });
+                        _loadTasks();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: Space.x2),
+                  SortMenu(
+                    value: _sort,
+                    descending: _descending,
+                    onChange: (sort, desc) {
+                      setState(() {
+                        _sort = sort;
+                        _descending = desc;
+                      });
+                      _loadTasks();
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: _taskArea(c, pad, bottomInset)),
+      ],
+    );
+  }
+
+  Widget _taskArea(AppColors c, double pad, double bottomInset) {
+    if (_loading) {
       return Padding(
         padding: EdgeInsets.all(pad),
         child: Align(
@@ -137,376 +330,114 @@ class _ProjectPageState extends State<ProjectPage>
         ),
       );
     }
-    if (_projectsError != null) {
+    if (_error != null) {
       return Padding(
         padding: EdgeInsets.all(pad),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(_projectsError!, style: Type.body(c).copyWith(color: c.danger)),
+            Text(_error!, style: Type.body(c).copyWith(color: c.danger)),
             const SizedBox(height: Space.x3),
-            GhostButton(label: '重试', onTap: _loadProjects),
+            GhostButton(label: '重试', onTap: _loadTasks),
+          ],
+        ),
+      );
+    }
+    if (_tasks.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _loadTasks,
+        color: c.ink,
+        backgroundColor: c.surface,
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(pad, Space.x8, pad, bottomInset),
+          children: [
+            Container(width: Space.x8, height: 1, color: c.ink4),
+            const SizedBox(height: Space.x4),
+            Text(
+              _statusFilter.isEmpty ? '还没有任务' : '当前筛选下没有任务',
+              style: Type.displaySmall(c).copyWith(color: c.ink2),
+            ),
+            const SizedBox(height: Space.x2),
+            Text(
+              _statusFilter.isEmpty ? '新建的任务会出现在这里。' : '换个状态筛选，或新建一条任务。',
+              style: Type.bodyDim(c),
+            ),
           ],
         ),
       );
     }
 
-    final flat = _flattenWithDepth(_projects);
+    final open = _tasks.where((t) => t.status.isOpen).toList();
+    final closed = _tasks.where((t) => t.status.isClosed).toList();
+    final filtered = _statusFilter.isNotEmpty;
 
     return RefreshIndicator(
-      onRefresh: _loadProjects,
+      onRefresh: _loadTasks,
       color: c.ink,
       backgroundColor: c.surface,
       child: ListView(
-        padding: EdgeInsets.fromLTRB(pad, Space.x8, pad, kBottomInset(context)),
+        padding: EdgeInsets.fromLTRB(
+            pad - Space.x2, Space.x4, pad - Space.x2, bottomInset),
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(child: Text('项目', style: Type.displayMedium(c))),
-              GhostButton(
-                label: '新建项目',
-                icon: Icons.add_rounded,
-                onTap: _createProject,
-              ),
-            ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.x2, 0, Space.x2, Space.x2),
+            child: Text(
+              filtered ? '筛出 $_total 条' : '共 $_total 条',
+              style: Type.tiny(c).copyWith(color: c.ink4),
+            ),
           ),
-          const SizedBox(height: Space.x6),
-          if (flat.isEmpty)
-            Text('还没有项目。任务默认放在收件箱。', style: Type.bodyDim(c))
-          else
-            for (final entry in flat)
-              _ProjectTile(
-                project: entry.project,
-                depth: entry.depth,
-                taskHint: entry.project.isInbox ? '快速记下，稍后整理' : null,
-                onTap: () => ProjectDetailPage.open(
-                  context,
-                  widget.state,
-                  widget.toast,
-                  entry.project,
+          if (open.isNotEmpty) ...[
+            _GroupHeader(text: '未完成 · ${open.length}', c: c),
+            for (final t in open) _row(t),
+          ],
+          if (closed.isNotEmpty) ...[
+            if (open.isNotEmpty) const SizedBox(height: Space.x4),
+            _GroupHeader(text: '已完成与已取消 · ${closed.length}', c: c),
+            for (final t in closed) _row(t),
+          ],
+          if (_nextCursor != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.x3),
+              child: Center(
+                child: GhostButton(
+                  label: _loadingMore ? '加载中…' : '加载更多',
+                  enabled: !_loadingMore,
+                  onTap: _loadMore,
                 ),
               ),
+            ),
         ],
       ),
     );
   }
 
-  static List<({Project project, int depth})> _flattenWithDepth(
-      List<Project> nodes) {
-    final out = <({Project project, int depth})>[];
-    void walk(List<Project> list, int depth) {
-      for (final p in list) {
-        out.add((project: p, depth: depth));
-        walk(p.children, depth + 1);
-      }
-    }
-
-    walk(nodes, 0);
-    return out;
-  }
-}
-
-/// 项目条目。缩进表达层级，不用展开箭头——这一页是「选一个进去」，
-/// 树形展开的操作放在侧栏。
-class _ProjectTile extends StatefulWidget {
-  const _ProjectTile({
-    required this.project,
-    required this.depth,
-    required this.onTap,
-    this.taskHint,
-  });
-
-  final Project project;
-  final int depth;
-  final VoidCallback onTap;
-  final String? taskHint;
-
-  @override
-  State<_ProjectTile> createState() => _ProjectTileState();
-}
-
-class _ProjectTileState extends State<_ProjectTile> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppTheme.of(context).colors;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: Motion.hover,
-          curve: Motion.settle,
-          padding: EdgeInsets.only(
-            left: Space.x2 + widget.depth * 16,
-            right: Space.x2,
-            top: Space.x3,
-            bottom: Space.x3,
-          ),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: c.lineSoft)),
-            color: _hover ? c.ink.withValues(alpha: 0.028) : Colors.transparent,
-          ),
-          child: Row(
-            // 图标与第一行文字对齐，而不是与整个两行块居中。
-            // 收件箱那行有副标题、其他行没有，居中会让图标一高一低。
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  widget.project.isInbox
-                      ? Icons.inbox_outlined
-                      : Icons.folder_outlined,
-                  size: 15,
-                  color: _hover ? c.ink2 : c.ink4,
-                ),
-              ),
-              const SizedBox(width: Space.x3),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.project.name,
-                      style: Type.body(c).copyWith(color: c.ink, height: 1.3),
-                    ),
-                    if (widget.taskHint != null) ...[
-                      const SizedBox(height: 1),
-                      Text(widget.taskHint!, style: Type.tiny(c)),
-                    ],
-                  ],
-                ),
-              ),
-              AnimatedOpacity(
-                opacity: _hover ? 1 : 0,
-                duration: Motion.hover,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 1),
-                  child: Icon(Icons.chevron_right_rounded,
-                      size: 18, color: c.ink4),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+  Widget _row(Task t) {
+    return TaskRow(
+      key: ValueKey(t.id),
+      task: t,
+      busy: _pendingId == t.id,
+      showProject: true,
+      projectLabel: _projectNames[t.projectId],
+      onOpen: () => _openTask(t),
+      onToggle: () => _toggle(t),
+      onStart: () => _start(t),
+      onPickToday: () => _pickToday(t),
     );
   }
 }
 
-/// 返回按钮。详情页头部用。
-///
-/// 32×32 的点击区对鼠标偏小，但视觉上要贴合「‹ 项目」这行的节奏，
-/// 所以外面用 Padding 而不是把按钮本身撑大——撑大会把标题挤下去。
-class ProjectBackButton extends StatefulWidget {
-  const ProjectBackButton({super.key, required this.onTap});
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader({required this.text, required this.c});
 
-  final VoidCallback onTap;
-
-  @override
-  State<ProjectBackButton> createState() => _BackButtonState();
-}
-
-class _BackButtonState extends State<ProjectBackButton> {
-  bool _hover = false;
+  final String text;
+  final AppColors c;
 
   @override
   Widget build(BuildContext context) {
-    final c = AppTheme.of(context).colors;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: SizedBox(
-          width: 32,
-          height: 32,
-          child: Icon(
-            Icons.chevron_left_rounded,
-            size: 20,
-            color: _hover ? c.ink : c.ink3,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class ProjectFilterChip extends StatelessWidget {
-  const ProjectFilterChip({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppTheme.of(context).colors;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: Motion.hover,
-        curve: Motion.settle,
-        height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: Space.x3),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(Radii.full),
-          border: Border.all(color: selected ? c.ink : c.line),
-          color: selected ? c.ink : Colors.transparent,
-        ),
-        child: Center(
-          widthFactor: 1,
-          heightFactor: 1,
-          child: Text(
-            label,
-            style: Type.tiny(c).copyWith(color: selected ? c.paper : c.ink3),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class SortMenu extends StatelessWidget {
-  const SortMenu({
-    super.key,
-    required this.value,
-    required this.descending,
-    required this.onChange,
-  });
-
-  final String value;
-  final bool descending;
-  final void Function(String sort, bool desc) onChange;
-
-  static const _fields = [
-    ('', '默认'),
-    ('plannedEnd', '计划完成'),
-    ('plannedStart', '计划开始'),
-    ('priority', '优先级'),
-    ('title', '标题'),
-    ('createdAt', '创建时间'),
-    ('updatedAt', '更新时间'),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppTheme.of(context).colors;
-    final current =
-        _fields.firstWhere((f) => f.$1 == value, orElse: () => _fields.first);
-
-    return PopupMenuButton<String>(
-      tooltip: '排序',
-      color: c.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(Radii.sm),
-        side: BorderSide(color: c.line),
-      ),
-      onSelected: (v) {
-        if (v == '__order__') {
-          onChange(value, !descending);
-        } else {
-          onChange(v, descending);
-        }
-      },
-      itemBuilder: (_) => [
-        for (final f in _fields)
-          PopupMenuItem(
-            value: f.$1,
-            height: 36,
-            child: Text(f.$2, style: Type.small(c).copyWith(color: c.ink2)),
-          ),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          value: '__order__',
-          height: 36,
-          child: Text(
-            descending ? '改为升序' : '改为降序',
-            style: Type.small(c).copyWith(color: c.ink2),
-          ),
-        ),
-      ],
-      child: Container(
-        height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: Space.x3),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(Radii.full),
-          border: Border.all(color: c.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(current.$2, style: Type.tiny(c).copyWith(color: c.ink3)),
-            const SizedBox(width: Space.x1),
-            Icon(
-              descending
-                  ? Icons.arrow_downward_rounded
-                  : Icons.arrow_upward_rounded,
-              size: 12,
-              color: c.ink4,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 列表 / 甘特的切换。
-///
-/// 做成两个小胶囊而不是 TabBar：这里只有两个选项，TabBar 会带一条
-/// 贯穿整行的下划线，视觉上比内容还重。
-class ViewToggle extends StatelessWidget {
-  const ViewToggle({
-    super.key,
-    required this.gantt,
-    required this.onToggle,
-  });
-
-  /// 当前是否在甘特视图。
-  final bool gantt;
-  final VoidCallback onToggle;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppTheme.of(context).colors;
-    return GestureDetector(
-      onTap: onToggle,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        padding: EdgeInsets.symmetric(horizontal: Space.x3, vertical: Space.x1),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(Radii.full),
-          border: Border.all(color: c.line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              gantt ? Icons.view_list_outlined : Icons.view_timeline_outlined,
-              size: 13,
-              color: c.ink3,
-            ),
-            const SizedBox(width: Space.x1),
-            Text(gantt ? '列表' : '甘特',
-                style: Type.tiny(c).copyWith(color: c.ink2)),
-          ],
-        ),
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Space.x2, Space.x2, Space.x2, Space.x2),
+      child: Text(text, style: Type.label(c)),
     );
   }
 }

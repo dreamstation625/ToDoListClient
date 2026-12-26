@@ -31,6 +31,7 @@ class AttachmentSection extends StatefulWidget {
     required this.toast,
     required this.taskId,
     this.onChanged,
+    this.refreshSignal,
   });
 
   final AppState state;
@@ -39,6 +40,9 @@ class AttachmentSection extends StatefulWidget {
 
   /// 附件数量变化时通知详情页，让它知道有未保存的状态变化。
   final VoidCallback? onChanged;
+
+  /// 外部（如正文 Markdown 编辑器里上传图片）新增附件后触发重载。
+  final Listenable? refreshSignal;
 
   @override
   State<AttachmentSection> createState() => _AttachmentSectionState();
@@ -54,7 +58,27 @@ class _AttachmentSectionState extends State<AttachmentSection> {
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_onRefreshSignal);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(AttachmentSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshSignal != widget.refreshSignal) {
+      oldWidget.refreshSignal?.removeListener(_onRefreshSignal);
+      widget.refreshSignal?.addListener(_onRefreshSignal);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_onRefreshSignal);
+    super.dispose();
+  }
+
+  void _onRefreshSignal() {
+    if (mounted) _load();
   }
 
   Future<void> _load() async {

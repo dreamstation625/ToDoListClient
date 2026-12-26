@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:wysiwyg_markdown_editor/wysiwyg_markdown_editor.dart';
 
 import '../../app/app_state.dart';
 import '../../app/toast.dart';
@@ -8,6 +9,7 @@ import '../../data/models.dart';
 import '../../design/app_theme.dart';
 import '../../design/tokens.dart';
 import 'attachment_section.dart';
+import 'markdown_editor.dart';
 import 'dependency_section.dart';
 import 'recurrence_section.dart';
 import 'reminder_section.dart';
@@ -90,7 +92,12 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
   bool _discarding = false;
 
   final _title = TextEditingController();
-  final _body = TextEditingController();
+  /// 正文直接用 Markdown 编辑器控制器：文档就是 Markdown 源码，
+  /// 脏检查与保存仍然只读写这份字符串，不经过任何中间格式。
+  final MarkdownEditorController _body = MarkdownEditorController();
+
+  /// 编辑器里上传附件后通知附件区重载。
+  final ValueNotifier<int> _attachmentsTick = ValueNotifier<int>(0);
   final _estimate = TextEditingController();
   final _startDate = TextEditingController();
   final _startTime = TextEditingController();
@@ -108,6 +115,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
   void dispose() {
     _title.dispose();
     _body.dispose();
+    _attachmentsTick.dispose();
     _estimate.dispose();
     _startDate.dispose();
     _startTime.dispose();
@@ -164,6 +172,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
   void _hydrate(Task t) {
     _title.text = t.title;
     _body.text = t.body;
+    _body.clearHistory();
     _estimate.text = t.estimateMinutes?.toString() ?? '';
     _startDate.text = planInputDate(t.plannedStart);
     _startTime.text = planInputTime(t.plannedStart);
@@ -570,20 +579,14 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
               Text('Markdown', style: Type.tiny(c).copyWith(color: c.ink4)),
             ],
           ),
-          const SizedBox(height: Space.x1),
-          TextField(
+          const SizedBox(height: Space.x2),
+          TaskMarkdownEditor(
+            state: widget.state,
+            toast: widget.toast,
+            taskId: widget.taskId,
             controller: _body,
-            onChanged: (_) => _markDirty(),
-            style: Type.bodyDim(c),
-            maxLines: null,
-            minLines: 4,
-            decoration: InputDecoration(
-              hintText: '补充上下文、清单或链接…',
-              hintStyle: Type.bodyDim(c).copyWith(color: c.ink4),
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(vertical: Space.x2),
-              isDense: true,
-            ),
+            onChanged: _markDirty,
+            onAttachmentUploaded: () => _attachmentsTick.value++,
           ),
           if (_server != null && !_server!.isSubtask) ...[
             const SizedBox(height: Space.x5),
@@ -628,6 +631,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
             state: widget.state,
             toast: widget.toast,
             taskId: widget.taskId,
+            refreshSignal: _attachmentsTick,
           ),
           const SizedBox(height: Space.x5),
           // 工时放在预计工时之上：实际记了多少比估了多少更常被看。

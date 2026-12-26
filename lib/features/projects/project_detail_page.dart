@@ -11,7 +11,7 @@ import '../gantt/gantt_view.dart';
 import '../tasks/quick_add.dart';
 import '../tasks/task_detail.dart';
 import '../tasks/task_row.dart';
-import 'project_page.dart' show ProjectBackButton, ProjectFilterChip, SortMenu, ViewToggle;
+import 'project_widgets.dart';
 
 /// 项目详情页（压栈路由）。
 ///
@@ -86,6 +86,8 @@ class _ProjectDetailBody extends StatefulWidget {
 class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
   List<Task> _tasks = const [];
   bool _loadingTasks = true;
+  bool _loadingMore = false;
+  String? _nextCursor;
   String? _tasksError;
   String? _pendingId;
   /// 项目内视图：列表 / 甘特。
@@ -132,14 +134,49 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       if (!mounted) return;
       setState(() {
         _tasks = page.items;
+        _nextCursor = page.nextCursor;
         _loadingTasks = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _tasksError = e.toString();
+        _nextCursor = null;
         _loadingTasks = false;
       });
+    }
+  }
+
+  /// 加载下一页。首屏走缓存回退，翻页必须联网。
+  Future<void> _loadMore() async {
+    final cursor = _nextCursor;
+    if (cursor == null || cursor.isEmpty || _loadingMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final raw = await widget.state.api.tasksRaw(
+        projectId: widget.project.id,
+        includeSubprojects: true,
+        status: _statusFilter.toList(),
+        sort: _sort.isEmpty ? null : _sort,
+        descending: _descending,
+        limit: 200,
+        cursor: cursor,
+      );
+      if (!mounted) return;
+      final page = TaskListPage.fromJson(raw);
+      final seen = _tasks.map((t) => t.id).toSet();
+      setState(() {
+        _tasks = [
+          ..._tasks,
+          ...page.items.where((t) => !seen.contains(t.id)),
+        ];
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      widget.toast.error(e.toString());
     }
   }
 
@@ -443,8 +480,20 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       child: ListView.builder(
         padding: EdgeInsets.fromLTRB(
             pad - Space.x2, Space.x1, pad - Space.x2, bottomInset),
-        itemCount: _tasks.length,
+        itemCount: _tasks.length + (_nextCursor != null ? 1 : 0),
         itemBuilder: (_, i) {
+          if (i == _tasks.length) {
+            return Padding(
+              padding: const EdgeInsets.only(top: Space.x3),
+              child: Center(
+                child: GhostButton(
+                  label: _loadingMore ? '加载中…' : '加载更多',
+                  enabled: !_loadingMore,
+                  onTap: _loadMore,
+                ),
+              ),
+            );
+          }
           final task = _tasks[i];
           return TaskRow(
             key: ValueKey(task.id),
@@ -470,23 +519,22 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
   }
 
   Widget _filterBar(AppColors c) {
-    const statuses = TaskStatus.values;
     return Wrap(
       spacing: Space.x2,
       runSpacing: Space.x2,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final s in statuses)
-          ProjectFilterChip(
-            label: s.label,
-            selected: _statusFilter.contains(s),
-            onTap: () {
-              setState(() {
-                if (!_statusFilter.remove(s)) _statusFilter.add(s);
-              });
-              _loadTasks();
-            },
-          ),
+        TaskStatusChips(
+          selected: _statusFilter,
+          onChanged: (next) {
+            setState(() {
+              _statusFilter
+                ..clear()
+                ..addAll(next);
+            });
+            _loadTasks();
+          },
+        ),
         const SizedBox(width: Space.x2),
         SortMenu(
           value: _sort,

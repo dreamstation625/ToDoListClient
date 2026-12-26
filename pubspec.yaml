@@ -35,6 +35,18 @@ dependencies:
   pdfx: ^2.11.1
   package_info_plus: 10.2.2
   url_launcher: 6.3.3
+
+  # Markdown 编辑器（任务「说明」字段）。选它而不是富文本编辑器，
+  # 原因：它编辑的始终是 Markdown 源码本身，不引入私有文档模型——
+  # 正文在 Web（Vditor）、客户端与数据库之间是同一份字符串，不存在
+  # 来回转换导致丢格式的风险。
+  #
+  # 「所见即所得」是 Typora 式行内渲染：除光标所在行外标记折叠、
+  # 标题/引用/列表/表格按结果绘制；另有源码与预览模式。
+  # 纯 Dart/Flutter，不带平台插件。
+  #
+  # 许可证 GPL-3.0，与本项目的 AGPL-3.0 兼容。
+  wysiwyg_markdown_editor: ^0.3.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -141,7 +141,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
         _pendingId = null;
       });
       if (next.status == TaskStatus.completed) {
-        widget.toast.show('完成');
+        widget.toast.success('已完成');
       }
     } catch (e) {
       if (!mounted) return;
@@ -192,7 +192,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
       widget.state.bumpRevision();
       if (!mounted) return;
       setState(() => _day = day);
-      widget.toast.show('已移出今天');
+      widget.toast.success('已移出今天');
     } catch (e) {
       if (!mounted) return;
       widget.toast.error(e.toString());
@@ -214,7 +214,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
         _day = next;
         _carryOverDismissed = true;
       });
-      widget.toast.show('已搬到今天');
+      widget.toast.success('已搬到今天');
     } catch (e) {
       if (!mounted) return;
       widget.toast.error(e.toString());

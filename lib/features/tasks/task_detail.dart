@@ -247,7 +247,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
         _hydrate(updated);
         _saving = false;
       });
-      widget.toast.show('已保存');
+      widget.toast.success('已保存');
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -298,6 +298,16 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
         _hydrate(next);
         _transitioning = false;
       });
+      switch (action) {
+        case 'complete':
+          widget.toast.success('已完成');
+        case 'reopen':
+          widget.toast.success('已重新打开');
+        case 'start':
+          widget.toast.success('已开始');
+        case 'cancel':
+          widget.toast.success('已取消任务');
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _transitioning = false);
@@ -320,7 +330,7 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
       await widget.state.api.deleteTask(s.id, version: s.version);
       widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
-      widget.toast.show('已移入回收站');
+      widget.toast.success('已移入回收站');
       // 已经删掉了，不必再问「放弃修改」——直接放行退出。
       setState(() => _discarding = true);
       Navigator.of(context).pop();

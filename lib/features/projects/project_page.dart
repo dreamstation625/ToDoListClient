@@ -200,7 +200,7 @@ class _ProjectPageState extends State<ProjectPage>
       widget.state.bumpRevision(remindersChanged: true);
       if (!mounted) return;
       _applyTask(next);
-      if (next.status == TaskStatus.completed) widget.toast.show('完成');
+      if (next.status == TaskStatus.completed) widget.toast.success('已完成');
     } catch (e) {
       if (!mounted) return;
       setState(() => _pendingId = null);
@@ -227,7 +227,7 @@ class _ProjectPageState extends State<ProjectPage>
     try {
       await widget.state.api.pickToday(task.id);
       widget.state.bumpRevision();
-      if (mounted) widget.toast.show('已加入今天');
+      if (mounted) widget.toast.success('已加入今天');
     } catch (e) {
       if (mounted) widget.toast.error(e.toString());
     }
@@ -419,6 +419,7 @@ class _ProjectPageState extends State<ProjectPage>
       busy: _pendingId == t.id,
       showProject: true,
       projectLabel: _projectNames[t.projectId],
+      showSchedule: true,
       onOpen: () => _openTask(t),
       onToggle: () => _toggle(t),
       onStart: () => _start(t),

@@ -101,7 +101,7 @@ class _DependencySectionState extends State<DependencySection> {
         predecessorId: picked.id,
       );
       if (!mounted) return;
-      widget.toast.show('已添加前置');
+      widget.toast.success('已添加前置');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -127,6 +127,7 @@ class _DependencySectionState extends State<DependencySection> {
         predecessorId: n.id,
       );
       if (!mounted) return;
+      widget.toast.success('已移除前置');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;

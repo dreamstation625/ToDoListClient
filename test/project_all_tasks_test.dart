@@ -8,6 +8,8 @@ import 'package:todolistclient/app/app_state.dart';
 import 'package:todolistclient/app/toast.dart';
 import 'package:todolistclient/data/api.dart';
 import 'package:todolistclient/data/api_client.dart';
+import 'package:todolistclient/data/datetime.dart';
+import 'package:todolistclient/data/models.dart';
 import 'package:todolistclient/features/projects/project_list_page.dart';
 import 'package:todolistclient/features/projects/project_page.dart';
 
@@ -18,13 +20,22 @@ import 'package:todolistclient/features/projects/project_page.dart';
 ///   2. 未完成与已完成/已取消分组展示，行上有项目名；
 ///   3. 「全部」胶囊显式选中；点状态胶囊按状态筛选，点「全部」恢复；
 ///   4. `nextCursor` 支持「加载更多」把剩余任务取全；
-///   5. 「项目」按钮仍能进入项目树（新建项目、逐项目入口保留）。
+///   5. 「项目」按钮仍能进入项目树（新建项目、逐项目入口保留）；
+///   6. 每行显示「开始」「截止」两个计划时间，没设置的一端显示占位符「-」。
 void main() {
+  final today = todayIso();
+  final start1 = addDaysIso(today, 3);
+  final end1 = addDaysIso(today, 5);
+  final end2 = addDaysIso(today, 1);
+  final start4 = addDaysIso(today, 4);
+
   Map<String, dynamic> taskJson({
     required String id,
     required String projectId,
     required String title,
     required String status,
+    String? startDate,
+    String? endDate,
   }) =>
       {
         'id': id,
@@ -34,8 +45,20 @@ void main() {
         'body': '',
         'status': status,
         'priority': 0,
-        'plannedStart': null,
-        'plannedEnd': null,
+        'plannedStart': startDate == null
+            ? null
+            : {
+                'kind': 'date',
+                'date': startDate,
+                'timeZone': 'Asia/Shanghai',
+              },
+        'plannedEnd': endDate == null
+            ? null
+            : {
+                'kind': 'date',
+                'date': endDate,
+                'timeZone': 'Asia/Shanghai',
+              },
         'completedAt': null,
         'completedDueAt': null,
         'canceledAt': null,
@@ -56,12 +79,35 @@ void main() {
       );
 
   final all = [
-    taskJson(id: 't1', projectId: 'p1', title: '未完成任务', status: 'not_started'),
-    taskJson(id: 't2', projectId: 'p1', title: '已完成任务', status: 'completed'),
+    // 两端都设置。
+    taskJson(
+      id: 't1',
+      projectId: 'p1',
+      title: '未完成任务',
+      status: 'not_started',
+      startDate: start1,
+      endDate: end1,
+    ),
+    // 只有截止。
+    taskJson(
+      id: 't2',
+      projectId: 'p1',
+      title: '已完成任务',
+      status: 'completed',
+      endDate: end2,
+    ),
+    // 两端都没有：两个字段都显示占位符。
     taskJson(id: 't3', projectId: 'p2', title: '已取消任务', status: 'canceled'),
   ];
   final page2 = [
-    taskJson(id: 't4', projectId: 'p2', title: '第二页任务', status: 'in_progress'),
+    // 只有开始。
+    taskJson(
+      id: 't4',
+      projectId: 'p2',
+      title: '第二页任务',
+      status: 'in_progress',
+      startDate: start4,
+    ),
   ];
 
   ({AppState state, List<http.Request> log}) attach() {
@@ -219,6 +265,33 @@ void main() {
     expect(find.text('未完成任务'), findsOneWidget);
     expect(find.text('已完成任务'), findsOneWidget);
     expect(find.text('已取消任务'), findsOneWidget);
+  });
+
+  testWidgets('任务行显示开始与截止，没设置的一端用占位符「-」', (tester) async {
+    final (:state, :log) = attach();
+    addTearDown(state.dispose);
+    await pumpPage(tester, state);
+    await tester.tap(find.text('加载更多'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // 两端都设置：各自显示日期。
+    expect(find.text('开始 ${formatPlan(PlanValue.date(start1, timeZone: 'Asia/Shanghai'), today: today)}'),
+        findsOneWidget);
+    expect(find.text('截止 ${formatPlan(PlanValue.date(end1, timeZone: 'Asia/Shanghai'), today: today)}'),
+        findsOneWidget);
+    // 只有截止：开始显示占位符。
+    expect(find.text('开始 -'), findsNWidgets(2));
+    expect(find.text('截止 ${formatPlan(PlanValue.date(end2, timeZone: 'Asia/Shanghai'), today: today)}'),
+        findsOneWidget);
+    // 两端都没设置：两个字段都显示占位符。
+    expect(find.text('截止 -'), findsNWidgets(2));
+    // 只有开始：开始显示日期，截止显示占位符（第二页那条）。
+    expect(find.text('开始 ${formatPlan(PlanValue.date(start4, timeZone: 'Asia/Shanghai'), today: today)}'),
+        findsOneWidget);
+    // 共 4 条任务，每条都有一组开始/截止。
+    expect(find.textContaining('开始 '), findsNWidgets(4));
+    expect(find.textContaining('截止 '), findsNWidgets(4));
   });
 
   testWidgets('头部「项目」入口进入项目树（保留新建项目与逐项目入口）', (tester) async {

@@ -95,7 +95,7 @@ class _TrashPageState extends State<TrashPage> {
         _items = _items.where((x) => x.id != t.id).toList();
         _total = (_total - 1).clamp(0, 1 << 30);
       });
-      widget.toast.show('已恢复');
+      widget.toast.success('已恢复');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {
@@ -124,7 +124,7 @@ class _TrashPageState extends State<TrashPage> {
         _items = _items.where((x) => x.id != t.id).toList();
         _total = (_total - 1).clamp(0, 1 << 30);
       });
-      widget.toast.show('已删除');
+      widget.toast.success('已删除');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {
@@ -156,7 +156,11 @@ class _TrashPageState extends State<TrashPage> {
         if (n == 0) break;
       }
       if (!mounted) return;
-      widget.toast.show(removed > 0 ? '已清空 $removed 条' : '回收站已经是空的');
+      if (removed > 0) {
+        widget.toast.success('已清空 $removed 条');
+      } else {
+        widget.toast.show('回收站已经是空的');
+      }
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;

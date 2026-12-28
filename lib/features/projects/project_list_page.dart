@@ -91,7 +91,7 @@ class _ProjectListPageState extends State<ProjectListPage> {
       await widget.state.api.createProject(name);
       await _load();
       widget.state.bumpRevision();
-      if (mounted) widget.toast.show('已创建项目');
+      if (mounted) widget.toast.success('已创建项目');
     } catch (e) {
       if (mounted) widget.toast.error(e.toString());
     }

@@ -115,6 +115,7 @@ class _WorkLogSectionState extends State<WorkLogSection> {
     });
     _persistTimer(now);
     _startTicker();
+    widget.toast.success('已开始计时');
   }
 
   /// 把计时起点落盘。
@@ -199,7 +200,7 @@ class _WorkLogSectionState extends State<WorkLogSection> {
       _elapsed = Duration.zero;
     });
     await _clearPersistedTimer();
-    widget.toast.show('已放弃这次计时');
+    widget.toast.success('已放弃这次计时');
   }
 
   Future<void> _clearPersistedTimer() async {
@@ -246,7 +247,7 @@ class _WorkLogSectionState extends State<WorkLogSection> {
         note: note,
       );
       if (!mounted) return;
-      widget.toast.show('已记 $minutes 分钟');
+      widget.toast.success('已记 $minutes 分钟');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -266,7 +267,7 @@ class _WorkLogSectionState extends State<WorkLogSection> {
     try {
       await widget.state.api.deleteWorkLog(log.id, version: log.version);
       if (!mounted) return;
-      widget.toast.show('已删除这笔工时');
+      widget.toast.success('已删除这笔工时');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;

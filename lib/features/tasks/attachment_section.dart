@@ -236,7 +236,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         _uploading = false;
       });
       widget.onChanged?.call();
-      widget.toast.show('已上传 ${created.name}');
+      widget.toast.success('已上传 ${created.name}');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {
@@ -265,7 +265,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
         _busyId = null;
       });
       widget.onChanged?.call();
-      widget.toast.show('已移除 ${a.name}');
+      widget.toast.success('已移除 ${a.name}');
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _busyId = null);
@@ -402,7 +402,7 @@ class _AttachmentSectionState extends State<AttachmentSection> {
                 Clipboard.setData(
                   ClipboardData(text: widget.state.api.absoluteUrl(a.url)),
                 );
-                widget.toast.show('链接已复制');
+                widget.toast.success('链接已复制');
               },
             ),
       ],

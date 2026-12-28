@@ -193,7 +193,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
         _tasks = _tasks.map((t) => t.id == task.id ? next : t).toList();
         _pendingId = null;
       });
-      if (next.status == TaskStatus.completed) widget.toast.show('完成');
+      if (next.status == TaskStatus.completed) widget.toast.success('已完成');
     } catch (e) {
       if (!mounted) return;
       setState(() => _pendingId = null);
@@ -223,7 +223,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
     try {
       await widget.state.api.pickToday(task.id);
       widget.state.bumpRevision();
-      if (mounted) widget.toast.show('已加入今天');
+      if (mounted) widget.toast.success('已加入今天');
     } catch (e) {
       if (mounted) widget.toast.error(e.toString());
     }
@@ -249,7 +249,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       );
       widget.state.bumpRevision();
       if (!mounted) return;
-      widget.toast.show('已重命名');
+      widget.toast.success('已重命名');
       // 项目对象是上一页传进来的快照，改名后本页标题还是旧名，
       // 退回去让列表重新拉。
       Navigator.of(context).maybePop();
@@ -290,7 +290,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       );
       widget.state.bumpRevision();
       if (!mounted) return;
-      widget.toast.show('已删除项目');
+      widget.toast.success('已删除项目');
       Navigator.of(context).maybePop();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -499,6 +499,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
             key: ValueKey(task.id),
             task: task,
             busy: _pendingId == task.id,
+            showSchedule: true,
             onOpen: () async {
               await TaskDetailPage.show(
                 context,

@@ -27,6 +27,7 @@ class TaskRow extends StatefulWidget {
     this.projectLabel,
     this.showProject = false,
     this.showDismiss = false,
+    this.showSchedule = false,
     this.busy = false,
     this.dense = false,
   });
@@ -49,6 +50,12 @@ class TaskRow extends StatefulWidget {
   final String? projectLabel;
   final bool showProject;
   final bool showDismiss;
+
+  /// 显示「开始」「截止」两个计划时间，未设置的一端用占位符「-」。
+  ///
+  /// 项目任务列表用它把排期摊开；其他列表保持只显示截止，避免
+  /// 一屏里每条都多出两个时间字段。
+  final bool showSchedule;
 
   /// 状态转换提交中。禁用勾选、整体降透明度，避免连点产生并发写。
   final bool busy;
@@ -73,6 +80,7 @@ class _TaskRowState extends State<TaskRow> {
 
     final due = formatPlan(task.plannedEnd);
     final dueTone = _dueTone();
+    final meta = _metaLine(task, due, dueTone, c);
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
@@ -118,9 +126,9 @@ class _TaskRowState extends State<TaskRow> {
                           decorationThickness: 1,
                         ),
                       ),
-                      if (_metaLine(task, due, dueTone, c) != null) ...[
+                      if (meta != null) ...[
                         SizedBox(height: widget.dense ? 1 : 3),
-                        _metaLine(task, due, dueTone, c)!,
+                        meta,
                       ],
                     ],
                   ),
@@ -171,6 +179,29 @@ class _TaskRowState extends State<TaskRow> {
   Widget? _metaLine(Task task, String due, _DueTone tone, AppColors c) {
     final parts = <Widget>[];
 
+    if (widget.showSchedule) {
+      // 项目任务列表要把两端排期摊开；没设置的一端用占位符「-」撑住列位，
+      // 否则「开始」或「截止」有时在这行、有时不在，扫一眼很难对齐。
+      final s = formatSchedule(task.plannedStart);
+      final e = formatSchedule(task.plannedEnd);
+      parts.add(_Meta(
+        c: c,
+        text: '开始 $s',
+        color: s == '-' ? c.ink4 : c.ink3,
+      ));
+      final overdue = tone == _DueTone.overdue && !task.status.isClosed;
+      parts.add(_Meta(
+        c: c,
+        icon: overdue ? Icons.schedule_rounded : null,
+        text: '截止 $e',
+        color: switch (tone) {
+          _DueTone.overdue => c.danger,
+          _DueTone.today => c.accent,
+          _DueTone.normal => e == '-' ? c.ink4 : c.ink3,
+        },
+        bold: tone == _DueTone.overdue,
+      ));
+    }
     if (task.priority >= 1) {
       parts.add(_Meta(
         c: c,
@@ -182,7 +213,7 @@ class _TaskRowState extends State<TaskRow> {
     if (task.status == TaskStatus.inProgress) {
       parts.add(_Meta(c: c, text: TaskStatus.inProgress.label, color: c.ok));
     }
-    if (due.isNotEmpty) {
+    if (!widget.showSchedule && due.isNotEmpty) {
       parts.add(
         _Meta(
           c: c,

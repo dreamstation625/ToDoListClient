@@ -225,7 +225,7 @@ class _SearchPageState extends State<SearchPage> {
     try {
       await widget.state.api.pickToday(task.id);
       widget.state.bumpRevision();
-      if (mounted) widget.toast.show('已加入今天');
+      if (mounted) widget.toast.success('已加入今天');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {

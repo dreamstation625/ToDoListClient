@@ -162,7 +162,7 @@ class _TaskMarkdownEditorState extends State<TaskMarkdownEditor> {
         widget.controller.insertText(snippet);
         widget.onChanged?.call();
       }
-      widget.toast.show('已上传 ${created.name}');
+      widget.toast.success('已上传 ${created.name}');
       _focusNode.requestFocus();
     } on ApiException catch (e) {
       if (!mounted) return;

@@ -67,7 +67,7 @@ class _SettingsViewState extends State<SettingsView> {
       return;
     }
     _mirror.text = widget.state.updateMirror;
-    widget.toast.show(widget.state.updateMirror.isEmpty ? '已改为直连 GitHub' : '加速源已保存');
+    widget.toast.success(widget.state.updateMirror.isEmpty ? '已改为直连 GitHub' : '加速源已保存');
     setState(() {});
   }
 
@@ -90,7 +90,7 @@ class _SettingsViewState extends State<SettingsView> {
     try {
       await widget.state.setTimeZone(tz);
       if (!mounted) return;
-      widget.toast.show('时区已更新');
+      widget.toast.success('时区已更新');
     } catch (e) {
       if (!mounted) return;
       widget.toast.error(e.toString());
@@ -128,7 +128,7 @@ class _SettingsViewState extends State<SettingsView> {
       builder: (_) => _PasswordDialog(state: widget.state),
     );
     if (changed == true && mounted) {
-      widget.toast.show('密码已修改，其他设备需要重新登录');
+      widget.toast.success('密码已修改，其他设备需要重新登录');
     }
   }
 
@@ -165,9 +165,9 @@ class _SettingsViewState extends State<SettingsView> {
     if (!mounted) return;
     switch (status) {
       case StartupStatus.enabled:
-        widget.toast.show('已开启开机自启动');
+        widget.toast.success('已开启开机自启动');
       case StartupStatus.disabled:
-        widget.toast.show('已关闭开机自启动');
+        widget.toast.success('已关闭开机自启动');
       case StartupStatus.disabledByUser:
         widget.toast.error('系统里曾关掉过，请到「设置 → 应用 → 启动」手动开启');
       case StartupStatus.disabledByPolicy:
@@ -183,7 +183,7 @@ class _SettingsViewState extends State<SettingsView> {
   Future<void> _toggleCalendar() async {
     if (widget.state.calendarSyncEnabled) {
       await widget.state.setCalendarSync(false);
-      if (mounted) widget.toast.show('已关闭日历同步');
+      if (mounted) widget.toast.success('已关闭日历同步');
       return;
     }
 
@@ -214,7 +214,11 @@ class _SettingsViewState extends State<SettingsView> {
 
     final enabled = await widget.state.setCalendarSync(true);
     if (!mounted) return;
-    widget.toast.show(enabled ? '已开始同步到系统日历' : '没有日历权限，同步未开启');
+    if (enabled) {
+      widget.toast.success('已开始同步到系统日历');
+    } else {
+      widget.toast.error('没有日历权限，同步未开启');
+    }
     if (mounted) setState(() {});
   }
 

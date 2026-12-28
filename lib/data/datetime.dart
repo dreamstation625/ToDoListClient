@@ -137,6 +137,15 @@ String formatPlan(PlanValue? plan, {String? today}) {
   return '${relativeDay(isoDate(local), today: today)} ${clockTime(dt)}';
 }
 
+/// 排期字段在列表里的展示文本。未设置时返回占位符「-」。
+///
+/// 与 [formatPlan] 的区别只在空值：列表要把「开始」「截止」两端都摊开，
+/// 缺的一端必须有个占位符，否则整项消失、列位对不齐。
+String formatSchedule(PlanValue? plan, {String? today}) {
+  final text = formatPlan(plan, today: today);
+  return text.isEmpty ? '-' : text;
+}
+
 /// 起止区间。同一只显示一次，跨日才写箭头。
 String formatPlanRange(PlanValue? start, PlanValue? end, {String? today}) {
   final a = formatPlan(start, today: today);

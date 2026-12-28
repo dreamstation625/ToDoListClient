@@ -106,6 +106,7 @@ class _SubtaskSectionState extends State<SubtaskSection> {
       widget.state.bumpRevision();
       widget.onChanged?.call();
       if (!mounted) return;
+      widget.toast.success('已添加子任务');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -136,6 +137,9 @@ class _SubtaskSectionState extends State<SubtaskSection> {
         _items = _items.map((x) => x.id == next.id ? next : x).toList();
         _busyId = null;
       });
+      if (next.status == TaskStatus.completed) {
+        widget.toast.success('已完成');
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _busyId = null);

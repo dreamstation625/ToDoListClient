@@ -85,11 +85,13 @@ void main() {
       return json({});
     });
 
+    final toast = ToastCenter();
+    addTearDown(toast.dispose);
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: SubtaskSection(
           state: state,
-          toast: ToastCenter(),
+          toast: toast,
           taskId: 't1',
           projectId: 'p1',
         ),
@@ -113,6 +115,9 @@ void main() {
     // 重新加载后能看到新建的子任务。
     expect(find.text('子任务 A'), findsOneWidget);
     expect(find.text('还没有子任务。'), findsNothing);
+    // 成功提示的定时器在收尾前取消，否则测试结束会报 pending timer。
+    expect(toast.current?.text, '已添加子任务');
+    toast.dismiss();
   });
 
   testWidgets('子任务区：勾选完成发 /tasks/{id}/complete', (tester) async {
@@ -130,11 +135,13 @@ void main() {
       return json({});
     });
 
+    final toast = ToastCenter();
+    addTearDown(toast.dispose);
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: SubtaskSection(
           state: state,
-          toast: ToastCenter(),
+          toast: toast,
           taskId: 't1',
           projectId: 'p1',
         ),
@@ -151,6 +158,8 @@ void main() {
       log.any((r) => r.method == 'POST' && r.url.path == '/api/v1/tasks/c1/complete'),
       isTrue,
     );
+    expect(toast.current?.text, '已完成');
+    toast.dismiss();
   });
 
   testWidgets('项目详情：非收件箱显示重命名/删除，收件箱不显示', (tester) async {

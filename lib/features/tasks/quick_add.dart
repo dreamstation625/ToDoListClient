@@ -135,7 +135,7 @@ class _QuickAddSheetState extends State<QuickAddSheet> {
       }
       widget.state.bumpRevision();
       if (!mounted) return;
-      widget.toast.show('已加入');
+      widget.toast.success('已加入');
       Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;

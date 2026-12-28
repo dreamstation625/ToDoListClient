@@ -12,7 +12,6 @@ import '../../app/app_state.dart';
 import '../../app/toast.dart';
 import '../../app/home_shell.dart';
 import '../../design/app_theme.dart';
-import '../../design/tokens.dart';
 import '../../data/models.dart';
 import '../features/connect/connect_page.dart';
 import '../features/connect/login_page.dart';
@@ -114,7 +113,6 @@ class _AppRootState extends State<AppRoot> {
           if (mounted) setState(() => _booted = true);
         });
     _state.addListener(_onState);
-    _toast.addListener(_onToast);
     if (widget.previewDemo) unawaited(_runPreviewDemo());
     if (widget.autoLoginOnly) unawaited(_runAutoLogin());
   }
@@ -311,15 +309,10 @@ class _AppRootState extends State<AppRoot> {
     if (mounted) setState(() {});
   }
 
-  void _onToast() {
-    if (mounted) setState(() {});
-  }
-
   @override
   void dispose() {
     _lifecycle.dispose();
     _state.removeListener(_onState);
-    _toast.removeListener(_onToast);
     _state.dispose();
     _toast.dispose();
     super.dispose();
@@ -355,24 +348,21 @@ class _AppRootState extends State<AppRoot> {
         GlobalCupertinoLocalizations.delegate,
       ],
       supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
-      builder: (context, child) => MediaQuery.withClampedTextScaling(
-        // 限制系统字号放大到 1.4 倍。再大的话本应用里的大标题会把
-        // 版面撑破，而用户真正需要放大的是正文——这部分随系统走。
-        maxScaleFactor: 1.4,
-        child: child ?? const SizedBox.shrink(),
-      ),
-      home: Stack(
+      builder: (context, child) => Stack(
         children: [
-          Positioned.fill(child: _screen()),
-          // 提示浮在最上层，不参与布局。
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: Space.x6,
-            child: _ToastLayer(toast: _toast),
+          MediaQuery.withClampedTextScaling(
+            // 限制系统字号放大到 1.4 倍。再大的话本应用里的大标题会把
+            // 版面撑破，而用户真正需要放大的是正文——这部分随系统走。
+            maxScaleFactor: 1.4,
+            child: child ?? const SizedBox.shrink(),
           ),
+          // 提示挂在 Navigator 之上、整页路由之外：任务详情、项目详情都是
+          // 压栈整页，挂在 home 里会被后压进来的页面整块盖住（「已保存」
+          // 之类提示会看不见）。
+          ToastOverlay(toast: _toast),
         ],
       ),
+      home: _screen(),
     );
   }
 
@@ -401,74 +391,5 @@ class _Splash extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = AppTheme.of(context).colors;
     return ColoredBox(color: c.paper, child: const SizedBox.expand());
-  }
-}
-
-/// 提示层。
-///
-/// 用 AnimatedSwitcher 而不是自己管动画：同一时刻只有一条提示，
-/// 切换时前一条淡出、后一条淡入并微微上移，读起来像一句话被替换。
-class _ToastLayer extends StatelessWidget {
-  const _ToastLayer({required this.toast});
-
-  final ToastCenter toast;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppTheme.of(context).colors;
-    final msg = toast.current;
-
-    return IgnorePointer(
-      ignoring: msg == null,
-      child: Center(
-        child: AnimatedSwitcher(
-          duration: Motion.move,
-          switchInCurve: Motion.out,
-          switchOutCurve: Motion.into,
-          transitionBuilder: (child, anim) => FadeTransition(
-            opacity: anim,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.25),
-                end: Offset.zero,
-              ).animate(anim),
-              child: child,
-            ),
-          ),
-          child: msg == null
-              ? const SizedBox.shrink()
-              : Container(
-                  key: ValueKey(msg.id),
-                  constraints: const BoxConstraints(maxWidth: 460),
-                  margin: const EdgeInsets.symmetric(horizontal: Space.x5),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Space.x4,
-                    vertical: Space.x3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: msg.tone == ToastTone.danger ? c.danger : c.ink,
-                    borderRadius: BorderRadius.circular(Radii.full),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (msg.tone == ToastTone.danger) ...[
-                        Icon(Icons.error_outline_rounded, size: 14, color: c.paper),
-                        const SizedBox(width: Space.x2),
-                      ],
-                      Flexible(
-                        child: Text(
-                          msg.text,
-                          style: Type.tiny(c).copyWith(color: c.paper, fontSize: 12.5),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-        ),
-      ),
-    );
   }
 }

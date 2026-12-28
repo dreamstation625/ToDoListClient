@@ -140,7 +140,7 @@ class _RecurrenceSectionState extends State<RecurrenceSection> {
         allDay: widget.anchorDate.length <= 10,
       );
       if (!mounted) return;
-      widget.toast.show('已设置重复');
+      widget.toast.success('已设置重复');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -164,7 +164,7 @@ class _RecurrenceSectionState extends State<RecurrenceSection> {
           : await widget.state.api.pauseRecurrence(s.id);
       if (!mounted) return;
       setState(() => _series = next);
-      widget.toast.show(next.paused ? '已暂停' : '已恢复');
+      widget.toast.success(next.paused ? '已暂停' : '已恢复');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {

@@ -96,7 +96,7 @@ class _ReminderSectionState extends State<ReminderSection> {
       );
       unawaited(widget.state.syncReminders());
       if (!mounted) return;
-      widget.toast.show('已添加提醒');
+      widget.toast.success('已添加提醒');
       await _load();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -180,7 +180,7 @@ class _ReminderSectionState extends State<ReminderSection> {
       if (!mounted) return;
       if (_jobsOpen) await _loadJobs();
       await _load();
-      if (mounted) widget.toast.show('已延后到明天 09:00');
+      if (mounted) widget.toast.success('已延后到明天 09:00');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {
@@ -200,7 +200,7 @@ class _ReminderSectionState extends State<ReminderSection> {
       unawaited(widget.state.syncReminders());
       if (!mounted) return;
       await _load();
-      if (mounted) widget.toast.show('已取消延后');
+      if (mounted) widget.toast.success('已取消延后');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {
@@ -251,7 +251,7 @@ class _ReminderSectionState extends State<ReminderSection> {
       unawaited(widget.state.syncReminders());
       if (!mounted) return;
       setState(() => _items = _items.where((x) => x.id != r.id).toList());
-      widget.toast.show('已删除提醒');
+      widget.toast.success('已删除提醒');
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.isUnauthorized) {

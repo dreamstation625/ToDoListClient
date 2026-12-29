@@ -390,6 +390,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
               onOpen: () => _openDetail(context, item.task.id),
               onToggle: () => _toggle(item),
               onStart: () => _start(item),
+              showSchedule: true,
               showDismiss: true,
               dismissTooltip: mode == _GroupMode.picked ? '移出今天' : '今天不做',
               onDismiss: () => mode == _GroupMode.picked

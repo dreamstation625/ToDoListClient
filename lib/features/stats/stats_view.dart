@@ -4,9 +4,13 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
+import '../../app/refresh_feedback.dart';
+import '../../app/revision_refresh.dart';
+import '../../app/toast.dart';
 import '../../data/datetime.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
+import '../../design/refresh_button.dart';
 import '../../design/tokens.dart';
 
 /// 统计。
@@ -20,15 +24,19 @@ import '../../design/tokens.dart';
 /// 图表用手写 CustomPainter，不引图表库：这里只有一条双折线加面积，
 /// 引库要多一份构建依赖与一套自己的主题系统，收益不成比例。
 class StatsView extends StatefulWidget {
-  const StatsView({super.key, required this.state});
+  const StatsView({super.key, required this.state, this.toast});
 
   final AppState state;
+
+  /// 手动刷新后的结果提示。可空：单独挂载（测试或轻量场景）时只刷新不提示。
+  final ToastCenter? toast;
 
   @override
   State<StatsView> createState() => _StatsViewState();
 }
 
-class _StatsViewState extends State<StatsView> with AutomaticKeepAliveClientMixin {
+class _StatsViewState extends State<StatsView>
+    with AutomaticKeepAliveClientMixin, RevisionRefresh<StatsView> {
   int _days = 30;
   StatsSummary? _summary;
   StatsTrend? _trend;
@@ -36,7 +44,12 @@ class _StatsViewState extends State<StatsView> with AutomaticKeepAliveClientMixi
   /// 当前趋势的聚合粒度，用于图表标题说明。
   String _trendUnit = 'day';
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
+  int _loadSeq = 0;
+
+  @override
+  AppState get appState => widget.state;
 
   @override
   bool get wantKeepAlive => true;
@@ -47,11 +60,20 @@ class _StatsViewState extends State<StatsView> with AutomaticKeepAliveClientMixi
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  /// 其他页面写入后静默重取统计。
+  @override
+  void onRevisionChanged() {
+    _load(silent: true);
+  }
+
+  Future<String?> _load({bool silent = false}) async {
+    final seq = ++_loadSeq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     final to = addDaysIso(todayIso(), 1);
     final from = addDaysIso(todayIso(), -(_days - 1));
     // 30 天以上按周聚合。
@@ -67,21 +89,40 @@ class _StatsViewState extends State<StatsView> with AutomaticKeepAliveClientMixi
         api.statsTrend(from: from, to: to, unit: unit),
         api.statsCompletion(from: from, to: to),
       ]);
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return null;
       setState(() {
         _summary = results[0] as StatsSummary;
         _trend = results[1] as StatsTrend;
         _completion = results[2] as StatsCompletion;
         _trendUnit = unit;
         _loading = false;
+        _error = null;
       });
+      return null;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
+      if (!mounted || seq != _loadSeq) return null;
+      final msg = e.toString();
+      if (silent && _summary != null) {
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _error = msg;
+          _loading = false;
+        });
+      }
+      return msg;
     }
+  }
+
+  /// 手动刷新按钮：转圈 + 结果提示。
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final error = await _load(silent: true);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    final toast = widget.toast;
+    if (toast != null) showRefreshResult(widget.state, toast, error);
   }
 
   @override
@@ -92,7 +133,7 @@ class _StatsViewState extends State<StatsView> with AutomaticKeepAliveClientMixi
     final pad = width >= 1200 ? Space.x9 : (width >= 700 ? Space.x6 : Space.x4);
 
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: () => _load(silent: true),
       color: c.ink,
       backgroundColor: c.surface,
       child: ListView(
@@ -104,6 +145,12 @@ class _StatsViewState extends State<StatsView> with AutomaticKeepAliveClientMixi
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Expanded(child: Text('统计', style: Type.displayMedium(c))),
+              RefreshButton(
+                onPressed: _manualRefresh,
+                busy: _refreshing,
+                height: 32,
+              ),
+              const SizedBox(width: Space.x2),
               _RangePicker(
                 value: _days,
                 onChanged: (v) {

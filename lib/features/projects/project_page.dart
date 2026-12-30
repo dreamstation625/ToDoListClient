@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
+import '../../app/refresh_feedback.dart';
+import '../../app/revision_refresh.dart';
 import '../../app/toast.dart';
 import '../../data/api.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
+import '../../design/refresh_button.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart' show GhostButton;
 import '../tasks/quick_add.dart';
@@ -33,7 +36,7 @@ class ProjectPage extends StatefulWidget {
 }
 
 class _ProjectPageState extends State<ProjectPage>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, RevisionRefresh<ProjectPage> {
   static const _pageSize = 100;
 
   Map<String, String> _projectNames = const {};
@@ -42,6 +45,7 @@ class _ProjectPageState extends State<ProjectPage>
   int _total = 0;
   String? _nextCursor;
   bool _loading = true;
+  bool _refreshing = false;
   bool _loadingMore = false;
   String? _error;
   String? _pendingId;
@@ -54,6 +58,9 @@ class _ProjectPageState extends State<ProjectPage>
   int _requestSeq = 0;
 
   @override
+  AppState get appState => widget.state;
+
+  @override
   bool get wantKeepAlive => true;
 
   @override
@@ -61,6 +68,13 @@ class _ProjectPageState extends State<ProjectPage>
     super.initState();
     _loadProjects();
     _loadTasks();
+  }
+
+  /// 其他页面写入（详情保存、主框架新建、我的一天完成等）后静默重取。
+  @override
+  void onRevisionChanged() {
+    _loadProjects();
+    _loadTasks(silent: true);
   }
 
   Future<void> _loadProjects() async {
@@ -98,13 +112,15 @@ class _ProjectPageState extends State<ProjectPage>
   String _filterKey() =>
       '${_statusFilter.map((s) => s.wire).join(',')}:$_sort:$_descending';
 
-  Future<void> _loadTasks() async {
+  Future<String?> _loadTasks({bool silent = false}) async {
     final seq = ++_requestSeq;
-    setState(() {
-      _loading = true;
-      _error = null;
-      _loadingMore = false;
-    });
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+        _loadingMore = false;
+      });
+    }
     try {
       final key = 'all_tasks:${_filterKey()}';
       final page = await widget.state.cached<TaskListPage>(
@@ -121,23 +137,42 @@ class _ProjectPageState extends State<ProjectPage>
         decode: (json) =>
             TaskListPage.fromJson((json as Map).cast<String, dynamic>()),
       );
-      if (!mounted || seq != _requestSeq) return;
+      if (!mounted || seq != _requestSeq) return null;
       setState(() {
         _tasks = page.items;
         _total = page.total;
         _nextCursor = page.nextCursor;
         _loading = false;
+        _error = null;
       });
+      return null;
     } catch (e) {
-      if (!mounted || seq != _requestSeq) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-        _tasks = const [];
-        _total = 0;
-        _nextCursor = null;
-      });
+      if (!mounted || seq != _requestSeq) return null;
+      final msg = e.toString();
+      if (silent && _tasks.isNotEmpty) {
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _error = msg;
+          _loading = false;
+          _tasks = const [];
+          _total = 0;
+          _nextCursor = null;
+        });
+      }
+      return msg;
     }
+  }
+
+  /// 手动刷新：转圈 + 结果提示，不把列表替换成「载入中」。
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    _loadProjects();
+    final error = await _loadTasks(silent: true);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    showRefreshResult(widget.state, widget.toast, error);
   }
 
   Future<void> _loadMore() async {
@@ -197,7 +232,7 @@ class _ProjectPageState extends State<ProjectPage>
       final next = task.status == TaskStatus.completed
           ? await widget.state.api.reopen(task.id)
           : await widget.state.api.complete(task.id);
-      widget.state.bumpRevision(remindersChanged: true);
+      bumpOwn(remindersChanged: true);
       if (!mounted) return;
       _applyTask(next);
       if (next.status == TaskStatus.completed) widget.toast.success('已完成');
@@ -215,7 +250,7 @@ class _ProjectPageState extends State<ProjectPage>
       final next = await widget.state.api.start(task.id);
       if (!mounted) return;
       _applyTask(next);
-      widget.state.bumpRevision();
+      bumpOwn();
     } catch (e) {
       if (!mounted) return;
       setState(() => _pendingId = null);
@@ -226,7 +261,7 @@ class _ProjectPageState extends State<ProjectPage>
   Future<void> _pickToday(Task task) async {
     try {
       await widget.state.api.pickToday(task.id);
-      widget.state.bumpRevision();
+      bumpOwn();
       if (mounted) widget.toast.success('已加入今天');
     } catch (e) {
       if (mounted) widget.toast.error(e.toString());
@@ -234,19 +269,19 @@ class _ProjectPageState extends State<ProjectPage>
   }
 
   Future<void> _newTask() async {
+    // 新建成功会 bumpRevision，本页通过 RevisionRefresh 静默重取。
     await QuickAddSheet.show(context, widget.state, widget.toast);
-    if (mounted) await _loadTasks();
   }
 
   Future<void> _openProjects() async {
+    // 新建/改名/删项目都会 bumpRevision，本页的 RevisionRefresh 已经
+    // 负责重取项目名与任务列表，这里不再重复请求。
     await ProjectListPage.open(context, widget.state, widget.toast);
-    if (!mounted) return;
-    await Future.wait([_loadProjects(), _loadTasks()]);
   }
 
   Future<void> _openTask(Task task) async {
+    // 详情里的保存、完成、删除都会 bumpRevision，列表自动更新。
     await TaskDetailPage.show(context, widget.state, widget.toast, task.id);
-    if (mounted) await _loadTasks();
   }
 
   @override
@@ -269,6 +304,12 @@ class _ProjectPageState extends State<ProjectPage>
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Expanded(child: Text('全部任务', style: Type.displayMedium(c))),
+                  RefreshButton(
+                    onPressed: _manualRefresh,
+                    busy: _refreshing,
+                    height: 40,
+                  ),
+                  const SizedBox(width: Space.x2),
                   GhostButton(
                     label: '项目',
                     icon: Icons.folder_outlined,
@@ -339,14 +380,14 @@ class _ProjectPageState extends State<ProjectPage>
           children: [
             Text(_error!, style: Type.body(c).copyWith(color: c.danger)),
             const SizedBox(height: Space.x3),
-            GhostButton(label: '重试', onTap: _loadTasks),
+            GhostButton(label: '重试', onTap: () => _loadTasks()),
           ],
         ),
       );
     }
     if (_tasks.isEmpty) {
       return RefreshIndicator(
-        onRefresh: _loadTasks,
+        onRefresh: () => _loadTasks(silent: true),
         color: c.ink,
         backgroundColor: c.surface,
         child: ListView(
@@ -373,7 +414,7 @@ class _ProjectPageState extends State<ProjectPage>
     final filtered = _statusFilter.isNotEmpty;
 
     return RefreshIndicator(
-      onRefresh: _loadTasks,
+      onRefresh: () => _loadTasks(silent: true),
       color: c.ink,
       backgroundColor: c.surface,
       child: ListView(

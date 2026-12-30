@@ -197,7 +197,7 @@ class _HomeShellState extends State<HomeShell> {
               toast: widget.toast,
             ),
             CalendarView(state: widget.state, toast: widget.toast),
-            StatsView(state: widget.state),
+            StatsView(state: widget.state, toast: widget.toast),
             SettingsView(state: widget.state, toast: widget.toast),
           ],
         ),
@@ -297,6 +297,8 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _quickAdd(BuildContext context) {
+    // 新建成功后 QuickAddSheet 会 bumpRevision，各标签页由
+    // RevisionRefresh 静默重取——不需要这里再知道当前是哪一页。
     QuickAddSheet.show(
       context,
       widget.state,

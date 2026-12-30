@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
+import '../../app/refresh_feedback.dart';
 import '../../app/toast.dart';
 import '../../data/api.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
+import '../../design/refresh_button.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart' show GhostButton;
 import 'project_detail_page.dart';
@@ -47,6 +49,7 @@ class ProjectListPage extends StatefulWidget {
 class _ProjectListPageState extends State<ProjectListPage> {
   List<Project> _projects = const [];
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
 
   @override
@@ -55,11 +58,13 @@ class _ProjectListPageState extends State<ProjectListPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<String?> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       // 项目树走缓存回退：断网时仍能浏览上次同步的项目结构。
       final list = await widget.state.cached<List<Project>>(
@@ -70,18 +75,36 @@ class _ProjectListPageState extends State<ProjectListPage> {
         },
         decode: (json) => Api.projectsFrom((json as Map).cast<String, dynamic>()),
       );
-      if (!mounted) return;
+      if (!mounted) return null;
       setState(() {
         _projects = list;
         _loading = false;
+        _error = null;
       });
+      return null;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
+      if (!mounted) return null;
+      final msg = e.toString();
+      if (silent && _projects.isNotEmpty) {
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _error = msg;
+          _loading = false;
+        });
+      }
+      return msg;
     }
+  }
+
+  /// 手动刷新按钮：转圈 + 结果提示。
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final error = await _load(silent: true);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    showRefreshResult(widget.state, widget.toast, error);
   }
 
   Future<void> _createProject() async {
@@ -174,6 +197,12 @@ class _ProjectListPageState extends State<ProjectListPage> {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Expanded(child: Text('项目', style: Type.displayMedium(c))),
+                      RefreshButton(
+                        onPressed: _manualRefresh,
+                        busy: _refreshing,
+                        height: 40,
+                      ),
+                      const SizedBox(width: Space.x2),
                       GhostButton(
                         label: '新建项目',
                         icon: Icons.add_rounded,
@@ -210,14 +239,14 @@ class _ProjectListPageState extends State<ProjectListPage> {
           children: [
             Text(_error!, style: Type.body(c).copyWith(color: c.danger)),
             const SizedBox(height: Space.x3),
-            GhostButton(label: '重试', onTap: _load),
+            GhostButton(label: '重试', onTap: () => _load()),
           ],
         ),
       );
     }
     final flat = _flattenWithDepth(_projects);
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: () => _load(silent: true),
       color: c.ink,
       backgroundColor: c.surface,
       child: ListView(

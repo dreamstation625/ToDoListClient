@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
+import '../../app/refresh_feedback.dart';
+import '../../app/revision_refresh.dart';
 import '../../data/api_client.dart';
 import '../../data/datetime.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
+import '../../design/refresh_button.dart';
 import '../../design/tokens.dart';
 import '../connect/connect_page.dart';
 import '../tasks/quick_add.dart';
@@ -56,12 +59,18 @@ class MyDayView extends StatefulWidget {
   State<MyDayView> createState() => _MyDayViewState();
 }
 
-class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixin {
+class _MyDayViewState extends State<MyDayView>
+    with AutomaticKeepAliveClientMixin, RevisionRefresh<MyDayView> {
   MyDay? _day;
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
   String? _pendingId;
   bool _carryOverDismissed = false;
+  int _loadSeq = 0;
+
+  @override
+  AppState get appState => widget.state;
 
   @override
   bool get wantKeepAlive => true;
@@ -72,11 +81,21 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  /// 别处写入（新建任务、保存详情、切换账号等）后静默重取，
+  /// 不把列表闪成「载入中」。
+  @override
+  void onRevisionChanged() {
+    _load(silent: true);
+  }
+
+  Future<String?> _load({bool silent = false}) async {
+    final seq = ++_loadSeq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       // 走缓存回退：联网失败时如果本机有上次的快照，仍然显示出来
       // 并标注「离线」，而不是把整页变成错误提示。
@@ -93,25 +112,47 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
         },
         decode: (json) => MyDay.fromJson((json as Map).cast<String, dynamic>()),
       );
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return null;
       setState(() {
         _day = day;
         _loading = false;
+        _error = null;
       });
+      return null;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = _friendlyLoadError(e);
-        _loading = false;
-      });
+      if (!mounted || seq != _loadSeq) return null;
+      final msg = _friendlyLoadError(e);
+      if (silent && _day != null) {
+        // 静默重取失败时保留已显示的内容，只把错误交给调用方提示。
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _error = msg;
+          _loading = false;
+        });
+      }
+      return msg;
     }
   }
 
   Future<void> _refresh() async {
-    await _load();
+    await _load(silent: true);
     if (mounted && _error == null && !widget.state.showingCache) {
       unawaited(widget.state.syncReminders());
     }
+  }
+
+  /// 手动刷新按钮：按钮自身转圈，不替换列表内容。
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final error = await _load(silent: true);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    if (error == null && !widget.state.showingCache) {
+      unawaited(widget.state.syncReminders());
+    }
+    showRefreshResult(widget.state, widget.toast, error);
   }
 
   /// 把「离线且没有缓存」翻译成用户能理解的一句话。
@@ -133,7 +174,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
       final next = item.task.status == TaskStatus.completed
           ? await widget.state.api.reopen(item.task.id)
           : await widget.state.api.complete(item.task.id);
-      widget.state.bumpRevision(remindersChanged: true);
+      bumpOwn(remindersChanged: true);
       if (!mounted) return;
       // 就地替换，不整页刷新：列表闪一下会让人怀疑「是不是漏了一条」。
       setState(() {
@@ -164,7 +205,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
         _day = _replaceTask(_day!, next);
         _pendingId = null;
       });
-      widget.state.bumpRevision();
+      bumpOwn();
     } catch (e) {
       if (!mounted) return;
       setState(() => _pendingId = null);
@@ -189,7 +230,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
   Future<void> _unpick(MyDayItem item) async {
     try {
       final day = await widget.state.api.myDayRemove(item.task.id);
-      widget.state.bumpRevision();
+      bumpOwn();
       if (!mounted) return;
       setState(() => _day = day);
       widget.toast.success('已移出今天');
@@ -208,7 +249,7 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
         to: todayIso(),
         taskIds: day.carriedOver.map((e) => e.task.id).toList(),
       );
-      widget.state.bumpRevision(remindersChanged: true);
+      bumpOwn(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _day = next;
@@ -257,7 +298,9 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
               child: _Header(
                 day: _day,
                 loading: _loading,
+                refreshing: _refreshing,
                 onNew: () => _showQuickAdd(context),
+                onRefresh: _manualRefresh,
                 onOpenSettings: widget.onOpenSettings ?? () {},
                 onOpenSearch: widget.onOpenSearch ?? () {},
                 onOpenNotifications: widget.onOpenNotifications ?? () {},
@@ -410,18 +453,18 @@ class _MyDayViewState extends State<MyDayView> with AutomaticKeepAliveClientMixi
   }
 
   Future<void> _showQuickAdd(BuildContext context) async {
+    // 新建成功会调 bumpRevision，本页通过 RevisionRefresh 静默重取。
     await QuickAddSheet.show(
       context,
       widget.state,
       widget.toast,
       pickToday: true,
     );
-    if (mounted) await _load();
   }
 
   Future<void> _openDetail(BuildContext context, String taskId) async {
+    // 详情里的保存、完成、删除都会 bumpRevision，回来后数据已自动刷新。
     await TaskDetailPage.show(context, widget.state, widget.toast, taskId);
-    if (mounted) await _load();
   }
 }
 
@@ -434,7 +477,9 @@ class _Header extends StatelessWidget {
   const _Header({
     required this.day,
     required this.loading,
+    required this.refreshing,
     required this.onNew,
+    required this.onRefresh,
     required this.onOpenSettings,
     required this.onOpenSearch,
     required this.onOpenNotifications,
@@ -443,7 +488,9 @@ class _Header extends StatelessWidget {
 
   final MyDay? day;
   final bool loading;
+  final bool refreshing;
   final VoidCallback onNew;
+  final VoidCallback onRefresh;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenNotifications;
@@ -475,6 +522,13 @@ class _Header extends StatelessWidget {
             // 搜索、通知、设置放在日期同一行靠右：三者都不是主流程，
             // 但都需要在手机上可达，塞进标题行不占额外高度。
             if (!wide) ...[
+              RefreshButton(
+                onPressed: onRefresh,
+                busy: refreshing,
+                height: 32,
+                borderless: true,
+              ),
+              const SizedBox(width: Space.x1),
               _HeaderIcon(
                 icon: Icons.search_rounded,
                 tooltip: '搜索',
@@ -544,6 +598,13 @@ class _Header extends StatelessWidget {
           Row(
             children: [
               _NewButton(onTap: onNew),
+              const SizedBox(width: Space.x2),
+              RefreshButton(
+                onPressed: onRefresh,
+                busy: refreshing,
+                showLabel: true,
+                height: 36,
+              ),
             ],
           ),
         ],

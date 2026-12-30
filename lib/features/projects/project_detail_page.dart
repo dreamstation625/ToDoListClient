@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
+import '../../app/refresh_feedback.dart';
+import '../../app/revision_refresh.dart';
 import '../../app/toast.dart';
 import '../connect/connect_page.dart' show GhostButton;
 import '../../data/api_client.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
+import '../../design/refresh_button.dart';
 import '../../design/tokens.dart';
 import '../gantt/gantt_view.dart';
 import '../tasks/quick_add.dart';
@@ -83,19 +86,23 @@ class _ProjectDetailBody extends StatefulWidget {
   State<_ProjectDetailBody> createState() => _ProjectDetailBodyState();
 }
 
-class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
+class _ProjectDetailBodyState extends State<_ProjectDetailBody>
+    with RevisionRefresh<_ProjectDetailBody> {
   List<Task> _tasks = const [];
   bool _loadingTasks = true;
+  bool _refreshing = false;
+  bool _showGantt = false;
   bool _loadingMore = false;
   String? _nextCursor;
   String? _tasksError;
   String? _pendingId;
-  /// 项目内视图：列表 / 甘特。
-  bool _showGantt = false;
 
   final Set<TaskStatus> _statusFilter = {};
   String _sort = '';
   bool _descending = false;
+
+  @override
+  AppState get appState => widget.state;
 
   @override
   void initState() {
@@ -103,11 +110,19 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
     _loadTasks();
   }
 
-  Future<void> _loadTasks() async {
-    setState(() {
-      _loadingTasks = true;
-      _tasksError = null;
-    });
+  /// 其他页面写入后静默重取项目内任务。
+  @override
+  void onRevisionChanged() {
+    _loadTasks(silent: true);
+  }
+
+  Future<String?> _loadTasks({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loadingTasks = true;
+        _tasksError = null;
+      });
+    }
     try {
       // 项目内任务列表同样走缓存回退：断网时点进项目仍能看到上次的任务。
       // 缓存键带上筛选与排序：换筛选条件后命中的是另一组结果，
@@ -131,20 +146,38 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
         decode: (json) =>
             TaskListPage.fromJson((json as Map).cast<String, dynamic>()),
       );
-      if (!mounted) return;
+      if (!mounted) return null;
       setState(() {
         _tasks = page.items;
         _nextCursor = page.nextCursor;
         _loadingTasks = false;
+        _tasksError = null;
       });
+      return null;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _tasksError = e.toString();
-        _nextCursor = null;
-        _loadingTasks = false;
-      });
+      if (!mounted) return null;
+      final msg = e.toString();
+      if (silent && _tasks.isNotEmpty) {
+        setState(() => _loadingTasks = false);
+      } else {
+        setState(() {
+          _tasksError = msg;
+          _nextCursor = null;
+          _loadingTasks = false;
+        });
+      }
+      return msg;
     }
+  }
+
+  /// 手动刷新按钮：转圈 + 结果提示。
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final error = await _loadTasks(silent: true);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    showRefreshResult(widget.state, widget.toast, error);
   }
 
   /// 加载下一页。首屏走缓存回退，翻页必须联网。
@@ -187,7 +220,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       final next = task.status == TaskStatus.completed
           ? await widget.state.api.reopen(task.id)
           : await widget.state.api.complete(task.id);
-      widget.state.bumpRevision(remindersChanged: true);
+      bumpOwn(remindersChanged: true);
       if (!mounted) return;
       setState(() {
         _tasks = _tasks.map((t) => t.id == task.id ? next : t).toList();
@@ -211,7 +244,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
         _tasks = _tasks.map((t) => t.id == task.id ? next : t).toList();
         _pendingId = null;
       });
-      widget.state.bumpRevision();
+      bumpOwn();
     } catch (e) {
       if (!mounted) return;
       setState(() => _pendingId = null);
@@ -222,7 +255,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
   Future<void> _pickToday(Task task) async {
     try {
       await widget.state.api.pickToday(task.id);
-      widget.state.bumpRevision();
+      bumpOwn();
       if (mounted) widget.toast.success('已加入今天');
     } catch (e) {
       if (mounted) widget.toast.error(e.toString());
@@ -230,9 +263,9 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
   }
 
   Future<void> _newTaskIn(BuildContext context) async {
+    // 新建成功会 bumpRevision，本页通过 RevisionRefresh 静默重取。
     await QuickAddSheet.show(context, widget.state, widget.toast,
         projectId: widget.project.id);
-    if (mounted) await _loadTasks();
   }
 
   Future<void> _rename() async {
@@ -247,7 +280,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
         name: name.trim(),
         version: widget.project.version,
       );
-      widget.state.bumpRevision();
+      bumpOwn();
       if (!mounted) return;
       widget.toast.success('已重命名');
       // 项目对象是上一页传进来的快照，改名后本页标题还是旧名，
@@ -288,7 +321,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
         widget.project.id,
         version: widget.project.version,
       );
-      widget.state.bumpRevision();
+      bumpOwn();
       if (!mounted) return;
       widget.toast.success('已删除项目');
       Navigator.of(context).maybePop();
@@ -420,6 +453,12 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
               ),
               const SizedBox(width: Space.x2),
             ],
+            RefreshButton(
+              onPressed: _manualRefresh,
+              busy: _refreshing,
+              height: 40,
+            ),
+            const SizedBox(width: Space.x2),
             GhostButton(
               label: '+ 新建',
               onTap: () => _newTaskIn(context),
@@ -474,7 +513,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
       );
     }
     return RefreshIndicator(
-      onRefresh: _loadTasks,
+      onRefresh: () => _loadTasks(silent: true),
       color: c.ink,
       backgroundColor: c.surface,
       child: ListView.builder(
@@ -507,8 +546,7 @@ class _ProjectDetailBodyState extends State<_ProjectDetailBody> {
                 widget.toast,
                 task.id,
               );
-              // 详情里可能改标题、改状态或删除；回来时列表要保持一致。
-              if (mounted) await _loadTasks();
+              // 详情里的保存、完成、删除会 bumpRevision，本页自动刷新。
             },
             onToggle: () => _toggle(task),
             onStart: () => _start(task),

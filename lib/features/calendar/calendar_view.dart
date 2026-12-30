@@ -2,10 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
+import '../../app/refresh_feedback.dart';
+import '../../app/revision_refresh.dart';
 import '../../app/toast.dart';
+import '../../data/api_client.dart';
 import '../../data/datetime.dart';
 import '../../data/models.dart';
 import '../../design/app_theme.dart';
+import '../../design/refresh_button.dart';
 import '../../design/tokens.dart';
 import '../tasks/task_detail.dart';
 
@@ -24,7 +28,8 @@ class CalendarView extends StatefulWidget {
   State<CalendarView> createState() => _CalendarViewState();
 }
 
-class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClientMixin {
+class _CalendarViewState extends State<CalendarView>
+    with AutomaticKeepAliveClientMixin, RevisionRefresh<CalendarView> {
   /// 是否周视图。初始值在首帧按宽度决定，见 [_decided]。
   bool _week = false;
   bool _decided = false;
@@ -43,7 +48,12 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
   late String _cursor = todayIso();
   CalendarWindow? _window;
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
+  int _loadSeq = 0;
+
+  @override
+  AppState get appState => widget.state;
 
   @override
   bool get wantKeepAlive => true;
@@ -52,6 +62,12 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
   void initState() {
     super.initState();
     _cursor = _week ? todayIso() : startOfMonthIso(todayIso());
+  }
+
+  /// 其他页面写入后静默重取当前窗口。
+  @override
+  void onRevisionChanged() {
+    _load(silent: true);
   }
 
   ({String from, String to}) get _range {
@@ -64,11 +80,14 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
     return (from: from, to: addDaysIso(from, 42));
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<String?> _load({bool silent = false}) async {
+    final seq = ++_loadSeq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       // 缓存键带上窗口起止：不同周的视图是不同的数据，
       // 用同一个键会让翻到上周时看到本周的缓存。
@@ -85,18 +104,38 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
         decode: (json) =>
             CalendarWindow.fromJson((json as Map).cast<String, dynamic>()),
       );
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return null;
       setState(() {
         _window = w;
         _loading = false;
+        _error = null;
       });
+      return null;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
+      if (!mounted || seq != _loadSeq) return null;
+      final msg = (e is ApiException && e.isNetwork)
+          ? '连不上服务，日历还没有缓存。'
+          : e.toString();
+      if (silent && _window != null) {
+        setState(() => _loading = false);
+      } else {
+        setState(() {
+          _error = msg;
+          _loading = false;
+        });
+      }
+      return msg;
     }
+  }
+
+  /// 手动刷新按钮：转圈 + 结果提示。
+  Future<void> _manualRefresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    final error = await _load(silent: true);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    showRefreshResult(widget.state, widget.toast, error);
   }
 
   void _step(int delta) {
@@ -195,6 +234,12 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
                 style: compact ? Type.displaySmall(c) : Type.displayMedium(c),
               ),
             ),
+            RefreshButton(
+              onPressed: _manualRefresh,
+              busy: _refreshing,
+              height: 32,
+            ),
+            const SizedBox(width: Space.x2),
             _Segmented(
               options: const [('月', false), ('周', true)],
               value: _week,
@@ -274,14 +319,14 @@ class _CalendarViewState extends State<CalendarView> with AutomaticKeepAliveClie
                           maxRows: _week ? 20 : 3,
                           onOpen: (entry) async {
                             if (entry.id != null && !entry.isEvent) {
+                              // 详情里的保存、完成、删除会 bumpRevision，
+                              // 本页通过 RevisionRefresh 自动重取当前窗口。
                               await TaskDetailPage.show(
                                 context,
                                 widget.state,
                                 widget.toast,
                                 entry.id!,
                               );
-                              // 详情里可能改排期或删除，回来重取当前窗口。
-                              if (mounted) await _load();
                             }
                           },
                         ),
@@ -585,7 +630,6 @@ extension on _CalendarViewState {
                                     widget.toast,
                                     e.id!,
                                   );
-                                  if (mounted) await _load();
                                 }
                               },
                             ),

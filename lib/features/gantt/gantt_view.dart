@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_state.dart';
 import '../../app/home_shell.dart';
+import '../../app/revision_refresh.dart';
 import '../../app/toast.dart';
 import '../../data/api_client.dart';
 import '../../data/datetime.dart';
@@ -41,10 +42,19 @@ class GanttView extends StatefulWidget {
   State<GanttView> createState() => _GanttViewState();
 }
 
-class _GanttViewState extends State<GanttView> {
+class _GanttViewState extends State<GanttView> with RevisionRefresh<GanttView> {
   GanttWindow? _window;
   bool _loading = true;
   String? _error;
+
+  @override
+  AppState get appState => widget.state;
+
+  /// 项目内任务的改动（新建、改期、完成）后静默重取甘特窗口。
+  @override
+  void onRevisionChanged() {
+    _load(silent: true);
+  }
 
   /// 窗口起点。默认今天往前 3 天，让人看到「已经开始但还没结束」的任务。
   late DateTime _from;
@@ -62,11 +72,13 @@ class _GanttViewState extends State<GanttView> {
   String get _fromIso => isoDate(_from);
   String get _toIso => isoDate(DateTime(_from.year, _from.month, _from.day + _days));
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final w = await widget.state.cached<GanttWindow>(
         key: 'gantt:${widget.projectId}:$_fromIso:$_toIso',
@@ -85,6 +97,7 @@ class _GanttViewState extends State<GanttView> {
       setState(() {
         _window = w;
         _loading = false;
+        _error = null;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -243,8 +256,8 @@ class _GanttViewState extends State<GanttView> {
             onOpen: (bar) async {
               // 虚拟发生没有 id，点它不能进详情——它不是记录。
               if (bar.virtual || bar.id.isEmpty) return;
+              // 详情里的改动会 bumpRevision，本页自动重取。
               await TaskDetailPage.show(context, widget.state, widget.toast, bar.id);
-              if (mounted) await _load();
             },
           ),
         if (w.unplanned.isNotEmpty) ...[
